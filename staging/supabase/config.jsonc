@@ -1,0 +1,45 @@
+{
+  "project_id": "mammoth-local-staging",
+  "api": {
+    "enabled": true,
+    "port": 55321,
+    "schemas": ["public", "graphql_public"],
+    "extra_search_path": ["public", "extensions"],
+    "max_rows": 1000
+  },
+  "db": {
+    "port": 55322,
+    "shadow_port": 55320,
+    "major_version": 15,
+    "seed": {
+      "enabled": false
+    }
+  },
+  "studio": {
+    "enabled": true,
+    "port": 55323,
+    "api_url": "http://127.0.0.1"
+  },
+  "inbucket": {
+    "enabled": true,
+    "port": 55324
+  },
+  "storage": {
+    "enabled": true,
+    "file_size_limit": "50MiB"
+  },
+  "auth": {
+    "enabled": true,
+    "site_url": "http://localhost:5173",
+    "additional_redirect_urls": ["http://127.0.0.1:5173"],
+    "enable_signup": true,
+    "enable_anonymous_sign_ins": false,
+    "email": {
+      "enable_signup": true,
+      "enable_confirmations": true
+    }
+  },
+  "analytics": {
+    "enabled": false
+  }
+}

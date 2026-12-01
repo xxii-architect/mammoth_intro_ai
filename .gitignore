@@ -2,6 +2,8 @@
 .env
 .env.local
 .env.admin
+staging/supabase/.temp/
+staging/supabase/.branches/
 
 # Python cache
 __pycache__/

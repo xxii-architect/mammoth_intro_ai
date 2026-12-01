@@ -2,6 +2,67 @@
 
 This repo contains the ATLAS CLI, FastAPI backend, and the Mad Architecht Command Center UI.
 
+### Free local staging (configuration prepared; runtime not yet verified)
+
+`staging\supabase\config.jsonc` defines a separate Docker-backed Supabase stack,
+named `mammoth-local-staging`. It does not use a hosted project slot or connect
+to Mammoth production or Field Guide. Its API, database, Studio, and test email
+inbox use ports 55321, 55322, 55323, and 55324, respectively. Local Docker volumes
+retain its data when the stack is stopped normally; this is not a hosted,
+always-on environment or a backup.
+
+Prerequisites are a working Docker engine, the Supabase CLI with JSONC config
+support, Python with the backend dependencies, and Node with the UI dependencies.
+Docker installation alone does not prove this session can access its engine.
+Sandbox can prevent startup even when Docker is available elsewhere.
+
+Use a **dedicated staging checkout/worktree**, not the production checkout.
+Mammoth's existing launcher stores application data under that checkout's
+`.mammoth` and `generated_docs` folders; it does not isolate two environments
+running from the same checkout. Do not copy production data, `.env.admin`,
+credentials, or Auth user IDs into staging.
+
+The setup sequence, once these prerequisites are accessible, is:
+
+1. From the staging checkout, `supabase --workdir staging start`, then
+   `supabase --workdir staging status`. These commands target the local stack.
+   No `supabase link`, hosted database push, or hosted project creation is needed.
+   Initial startup downloads container images.
+2. Copy `staging\backend.env.example` to the checkout's `.env`, and
+   `staging\frontend.env.example` to
+   `ui\mad-architecht-command-center\.env`. **Never overwrite existing env files.**
+   Fill in the local anon and service-role keys from status; only the anon key
+   belongs in the frontend. Do not commit real env files or status output.
+3. Check for inherited production environment variables and UI `.env.local`,
+   `.env.development`, or `.env.development.local` overrides before starting.
+   The existing launchers preserve process environment values; Vite may override
+   `.env` with these other files. The templates alone do not enforce isolation.
+4. In local Studio, apply the existing
+   `.mammoth\supabase_tenant_auth.sql` baseline to the **local** database.
+   Create new test Auth accounts and use the local email inbox for confirmation.
+   Admin access remains explicitly configured and backend-enforced.
+   This baseline is not the full production product schema.
+   `.mammoth\supabase_schema.sql` is a supplement that depends on pre-existing
+   ATLAS tables; do not apply it alone or invent replacement tables.
+5. Use the existing `start-mammothos.ps1` launcher for the frontend/backend after
+   confirming its ports 5173 and 8000 are free. Confirm sign-in, authenticated API
+   access, and test-data writes before treating staging as ready. Cloud-backed
+   ATLAS features need their reviewed schema before they can be verified.
+
+The templates select local application persistence and deterministic model echo,
+not paid AI calls or production-equivalent tutor behavior. Add separately
+reviewed provider credentials only when intentionally testing billable AI work.
+No production data is imported or synthetic product schema seeded automatically.
+To stop the database stack while preserving its volumes, use
+`supabase --workdir staging stop`; do not use `--no-backup` or database reset
+unless intentionally discarding local test data.
+
+A GitHub `staging` branch is separate from this local database setup. It must be
+created/verified on GitHub before it can be called persistent remote staging.
+The DigitalOcean push deployment currently targets `main`; do not dispatch its
+production deployment workflow for staging. Any external deployment integration
+must also be checked before pushing a staging branch.
+
 The current agent-readable reliability backlog is
 [Platform upgrade roadmap](PLATFORM_UPGRADE_ROADMAP.md). It separates confirmed
 gaps from investigation candidates and defines phased acceptance criteria.
