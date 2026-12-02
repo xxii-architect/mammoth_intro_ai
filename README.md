@@ -512,10 +512,10 @@ Event types: `run.started`, `plan.updated`, `reasoning.summary`, `tool.call`, `t
 Rules the loop enforces:
 
 - **Tool tiers:** `read`, `network`, `write` (proposal-only, never touches the checkout), `exec` (always needs approval). MCP tools whose names look mutating also need approval; `git_push` is never exposed.
-- **Repo tools follow the repo access model.** No repo selected → no repo tools. Paths are repo-relative; `..`, absolute paths, `.git`, symlinks, and secret files are refused.
+- **Repo tools follow the repo access model.** No repo selected → no repo tools. Paths are repo-relative; `..`, absolute paths, `.git`, symlinks, and known secret-name patterns are refused. Name filtering cannot identify every secret.
 - **Patches are edit-first.** `repo_propose_patch` takes either full `content` (new or small files) or `edits` (exact `old` → `new` snippets, each matching once) per file, so the model never has to re-send a large file. A missed edit reports the line(s) where its first line appears. The connected repo is named in every prompt.
 - **Large files:** `repo_read_file` can reach any line of files up to 5 MB (400 lines / 20 KB per call, with `total_lines` and `next_start_line`). The newest three tool results are shown to the model in full (24K chars) as raw text, and older ones are condensed. Clipped excerpts always state the last line shown, so the model never edits text it hasn't seen. DeepSeek's native tool-call markup is parsed as a real tool call.
-- **MCP access:** each `mcp/*.json` declares `access: admin|tenant`. Admin repo servers (filesystem, git) are only offered to the owner with the platform repo selected; tenant servers run with the user's sandbox clone as cwd.
+- **MCP access:** each `mcp/*.json` declares `access: admin|tenant`. Admin repo servers are only offered to the owner with the platform repo selected. Tenant MCP servers are unavailable until process isolation and path enforcement are implemented; a working directory is not a sandbox.
 - **Honest output:** reasoning lines are short model-written summaries (no hidden chain-of-thought). Malformed decisions, empty responses, confirmed output limits, refusals, and offline responses are distinguished; none is marked completed. Exhausted step budgets or repeated tools produce a partial summary, not a success claim. This is runtime validation, not certification of a model's factual or task-completion claims.
 - **Bounded recovery:** invalid decisions retry once without spending a task step or rerunning saved tools. Cloud decisions request JSON mode on recognized supported endpoints; compatible/custom endpoints retain the validated text protocol. Ordinary decisions allow 4,096 output tokens; source-backed owner validation/application decisions and separate prose finalization allow 8,192. Provider finish reason, model and reported usage are saved and available in collapsed diagnostics; private reasoning is never substituted for a missing answer.
 - **Schema-constrained decisions:** recognized GPT-4o/4.1 models on the official OpenAI endpoint now use strict `json_schema` output. The schema lists only tools authorized for the current context and distinguishes tool / answer / separate-finalization actions. Open-ended tool arguments remain JSON-encoded inside the envelope and are checked against the canonical registry schema before approval or execution. DeepSeek retains JSON mode, Ollama retains its JSON format, and custom/text adapters retain the validated compatibility path. Protocol selection is reported in diagnostics; it does not claim all providers have strict schemas or certify tool results. SDK `generate()` remains text-only. Adapter config `structured_decisions=False` explicitly selects the legacy JSON-mode path; schema API errors are surfaced, not silently downgraded or billed through additional retries.
@@ -592,7 +592,7 @@ regression-case deduplication, so Cases JSON matches the selected scope.
 
 ## MCP Browser Bridge + Repo Access
 
-MammothOS now ships three MCP server configs in `mcp/` that give Mammoth Mind real browser automation, repo read/write access, and git awareness.
+MammothOS ships three MCP server configs in `mcp/` for browser automation and repository tooling. The external filesystem bridge is temporarily disabled; built-in repository tools remain available under the repo access policy.
 
 ## Repo-context quick prompting (Mammoth Mind + ATLAS)
 
@@ -635,8 +635,8 @@ MCP_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium MCP_BROWSER_MODE=system-headless b
 | Server | Config | What it does |
 |---|---|---|
 | **Browser (Playwright)** | `mcp/playwright.json` | Headed Chromium automation — navigate, click, fill, screenshot, Lighthouse audit |
-| **Filesystem** | `mcp/filesystem.json` | Read/write repo files (secrets denied) |
-| **Git** | `mcp/git.json` | status, diff, log, branch; commit/push require approval |
+| **Filesystem** | `mcp/filesystem.json` | Disabled: `denied_paths` is metadata, not enforced protection. Do not re-enable without reviewed isolation and path enforcement. |
+| **Git** | `mcp/git.json` | Allowlisted Git tools; mutations require approval and `git_push` is never exposed. The server version is pinned, but transitive dependencies are not locked. |
 
 ### Site audit intent
 

@@ -14,6 +14,7 @@ const statusColor = {
   configured: '#60a5fa',
   connected: '#22c55e',
   needs_context: '#eab308',
+  blocked_isolation: '#f97316',
   registered: '#94a3b8',
   discovered: '#94a3b8',
   integrated: '#60a5fa',
@@ -57,6 +58,11 @@ function McpServerCard({ server }) {
       {label === 'needs_setup' && (
         <p style={{ fontSize: '0.68rem', color: '#f97316', marginTop: 6 }}>
           Launcher unavailable on the backend: <code>{server.command}</code>. Configure this bridge before using its tools.
+        </p>
+      )}
+      {label === 'blocked_isolation' && (
+        <p style={{ fontSize: '0.68rem', color: '#f97316', marginTop: 6 }}>
+          Unavailable until tenant process isolation and path enforcement are implemented.
         </p>
       )}
     </div>

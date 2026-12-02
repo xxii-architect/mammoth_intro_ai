@@ -8,9 +8,9 @@ Access is allowlisted per server:
 
 * ``"access": "admin"`` (default) – owner/admin only. Use this for any server
   rooted at the platform checkout.
-* ``"access": "tenant"`` – any signed-in user, but the server is launched with
-  its working directory set to that user's resolved repository sandbox, and
-  only when a repository is selected.
+* ``"access": "tenant"`` – currently unavailable. A working directory alone
+  is not an operating-system sandbox; a tenant server needs independent
+  isolation and path enforcement before it can safely be enabled.
 
 Only tools listed in a server's ``tools`` / ``approval_required_tools`` are ever
 exposed; tools in ``approval_required_tools`` pause the run for approval.
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 from dataclasses import dataclass, field
@@ -30,7 +31,6 @@ from .tools import (
     TIER_EXEC,
     TIER_NETWORK,
     TIER_READ,
-    TIER_WRITE,
     ToolContext,
     ToolRegistry,
     ToolSpec,
@@ -42,6 +42,7 @@ CLIENT_INFO = {"name": "mammothos", "version": "1"}
 NEVER_EXPOSED_TOOLS = frozenset({"git_push"})
 _MUTATING_HINTS = ("write", "create", "move", "delete", "remove", "edit", "commit", "push", "reset", "checkout", "_add", "install", "run", "exec", "evaluate", "click", "fill", "type", "submit", "upload")
 _ENV_PASSTHROUGH = ("PATH", "PATHEXT", "SYSTEMROOT", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "COMSPEC")
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass
@@ -189,12 +190,29 @@ class MCPStdioClient:
     async def close(self) -> None:
         if self._proc is None:
             return
-        if self._proc.returncode is None:
-            self._proc.terminate()
+        proc = self._proc
+        if proc.stdin is not None:
+            proc.stdin.close()
             try:
-                await asyncio.wait_for(self._proc.wait(), timeout=5)
+                await proc.stdin.wait_closed()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        if proc.returncode is None:
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=5)
             except asyncio.TimeoutError:
-                self._proc.kill()
+                try:
+                    proc.terminate()
+                except ProcessLookupError:
+                    pass
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=5)
+                except asyncio.TimeoutError:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                    await proc.wait()
         self._proc = None
         self.initialized = False
 
@@ -220,6 +238,9 @@ class MCPBridge:
         self.platform_root = platform_root
         self.servers = servers if servers is not None else load_mcp_registry(platform_root)
         self._clients: Dict[Tuple[str, str], MCPStdioClient] = {}
+        for server in self.servers:
+            if server.access == "tenant":
+                _LOG.warning("Tenant MCP server %r is unavailable: process isolation and path enforcement are required.", server.id)
 
     def _cwd_for(self, server: MCPServerConfig, ctx: ToolContext) -> Optional[Path]:
         if server.access == "tenant":
@@ -234,7 +255,7 @@ class MCPBridge:
                 if server.category == "repo":
                     return bool(ctx.is_admin) and ctx.repo_scope == "platform"
                 return bool(ctx.is_admin)
-            return ctx.has_repo
+            return False
         return check
 
     def _client(self, server: MCPServerConfig, cwd: Path) -> MCPStdioClient:
@@ -264,9 +285,9 @@ class MCPBridge:
                 return {"status": "error", "code": "mcp_error", "error": str(exc)}
             return _flatten_mcp_result(raw)
 
-        tier = TIER_WRITE if needs_approval else TIER_READ
-        if server.category == "browser":
-            tier = TIER_EXEC if needs_approval else TIER_NETWORK
+        tier = TIER_EXEC if needs_approval else (
+            TIER_NETWORK if server.category == "browser" else TIER_READ
+        )
         return ToolSpec(
             name=f"mcp__{server.id}__{tool_name}",
             description=f"[{server.label}] MCP tool '{tool_name}'.",
@@ -304,6 +325,7 @@ class MCPBridge:
         connected = bool(visible and client and client.running and client.initialized)
         status = (
             "disabled" if not server.enabled else
+            "blocked_isolation" if server.access == "tenant" else
             "needs_setup" if not installed else
             "needs_context" if not visible else
             "connected" if connected else

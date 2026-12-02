@@ -20,7 +20,7 @@ from mammoth_os.agent_loop import (
     register_repo_tools,
     validate_args,
 )
-from mammoth_os.agent_loop.mcp_client import load_mcp_registry
+from mammoth_os.agent_loop.mcp_client import MCPStdioClient, load_mcp_registry
 
 
 class ScriptedLLM:
@@ -256,6 +256,48 @@ def test_repo_list_hides_secrets(tmp_path, repo):
     result = asyncio.run(registry.invoke("repo_list_files", {}, ctx))
     assert "src/app.py" in result["files"]
     assert ".env" not in result["files"]
+
+
+@pytest.mark.parametrize("tracked", [False, True])
+def test_repo_tools_exclude_secret_named_directories(repo, tracked):
+    private = repo / "credentials-vault" / "nested"
+    private.mkdir(parents=True)
+    (private / "data.txt").write_text("private-needle", encoding="utf-8")
+    (repo / "src" / "public.txt").write_text("private-needle", encoding="utf-8")
+    if tracked:
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "add", "-f", "--", "."], cwd=repo, check=True, capture_output=True)
+    registry = ToolRegistry()
+    register_repo_tools(registry)
+    ctx = ToolContext(user_id="u1", repo_root=repo, repo_scope="tenant")
+    path = "credentials-vault/nested/data.txt"
+    read = asyncio.run(registry.invoke("repo_read_file", {"path": path}, ctx))
+    listing = asyncio.run(registry.invoke("repo_list_files", {}, ctx))
+    scoped_listing = asyncio.run(registry.invoke("repo_list_files", {"path": "credentials-vault"}, ctx))
+    search = asyncio.run(registry.invoke("repo_search", {"query": "private-needle"}, ctx))
+    proposal = asyncio.run(registry.invoke("repo_propose_patch", {
+        "title": "Change file", "files": [{"path": path, "content": "replacement"}],
+    }, ctx))
+    assert read["code"] == "invalid_path"
+    assert scoped_listing["code"] == "invalid_path"
+    assert path not in listing["files"]
+    assert {match["path"] for match in search["matches"]} == {"src/public.txt"}
+    assert proposal["code"] == "invalid_path"
+
+
+def test_repo_tools_exclude_nested_git_metadata(repo):
+    metadata = repo / "src" / ".GiT"
+    metadata.mkdir()
+    (metadata / "config").write_text("private-needle", encoding="utf-8")
+    registry = ToolRegistry()
+    register_repo_tools(registry)
+    ctx = ToolContext(user_id="u1", repo_root=repo, repo_scope="tenant")
+    read = asyncio.run(registry.invoke("repo_read_file", {"path": "src/.GiT/config"}, ctx))
+    listing = asyncio.run(registry.invoke("repo_list_files", {}, ctx))
+    search = asyncio.run(registry.invoke("repo_search", {"query": "private-needle"}, ctx))
+    assert read["code"] == "invalid_path"
+    assert "src/.GiT/config" not in listing["files"]
+    assert search["matches"] == []
 
 
 def test_repo_tools_hidden_without_repo():
@@ -507,7 +549,9 @@ def test_mcp_bridge_calls_allowlisted_tool(tmp_path):
     assert registry.catalog(tenant) == []
     names = {t["name"]: t for t in registry.catalog(admin)}
     assert names["mcp__fake__write_file"]["requires_approval"] is True
+    assert names["mcp__fake__write_file"]["tier"] == "exec"
     assert names["mcp__fake__echo"]["requires_approval"] is False
+    assert names["mcp__fake__echo"]["tier"] == "read"
 
     async def _call():
         try:
@@ -520,11 +564,54 @@ def test_mcp_bridge_calls_allowlisted_tool(tmp_path):
     assert result["content"] == 'echo:{"x": 1}'
 
 
+def test_mcp_close_allows_server_to_exit_on_stdin_eof(tmp_path):
+    script = tmp_path / "fake_mcp.py"
+    marker = tmp_path / "closed.txt"
+    script.write_text(FAKE_MCP_SERVER + "\nwith open(sys.argv[1], 'w') as f:\n    f.write('closed')\n", encoding="utf-8")
+
+    async def run():
+        client = MCPStdioClient([sys.executable, str(script), str(marker)], cwd=tmp_path)
+        await client.start()
+        await client.close()
+        assert not client.running
+
+    asyncio.run(run())
+    assert marker.read_text(encoding="utf-8") == "closed"
+
+
 def test_repo_mcp_configs_are_admin_only():
     root = Path(__file__).resolve().parents[1]
     servers = load_mcp_registry(root)
     assert servers, "mcp/index.json should load"
     assert all(s.access == "admin" for s in servers)
+
+
+def test_external_filesystem_mcp_disabled_but_builtin_repo_tools_available(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    index = json.loads((root / "mcp" / "index.json").read_text(encoding="utf-8"))
+    entry = next(item for item in index["servers"] if item["id"] == "filesystem")
+    config = json.loads((root / "mcp" / "filesystem.json").read_text(encoding="utf-8"))
+    assert entry["enabled"] is False
+    assert config["enabled"] is False
+    registry = ToolRegistry()
+    register_repo_tools(registry)
+    MCPBridge(root).register(registry)
+    owner = ToolContext(user_id="owner", is_admin=True, repo_root=tmp_path, repo_scope="platform")
+    names = {tool["name"] for tool in registry.catalog(owner)}
+    assert not any(name.startswith("mcp__filesystem__") for name in names)
+    assert {"repo_list_files", "repo_read_file", "repo_search", "repo_propose_patch"}.issubset(names)
+
+
+def test_tenant_mcp_is_unavailable_without_process_isolation(tmp_path, caplog):
+    server = MCPServerConfig(id="tenant", label="Tenant", command="example",
+                             tools=["read_file", "write_file"], access="tenant", category="repo")
+    registry = ToolRegistry()
+    MCPBridge(tmp_path, servers=[server]).register(registry)
+    assert "process isolation and path enforcement are required" in caplog.text
+    tenant = ToolContext(user_id="user", repo_root=tmp_path, repo_scope="tenant")
+    assert registry.catalog(tenant) == []
+    result = asyncio.run(registry.invoke("mcp__tenant__read_file", {"path": ".env"}, tenant))
+    assert result["status"] == "error" and result["code"] == "unknown_tool"
 
 
 def test_repo_category_mcp_requires_platform_scope_and_never_pushes(tmp_path):
@@ -540,6 +627,7 @@ def test_repo_category_mcp_requires_platform_scope_and_never_pushes(tmp_path):
     names = {t["name"]: t for t in registry.catalog(owner_platform)}
     assert set(names) == {"mcp__git__git_status", "mcp__git__git_commit"}
     assert names["mcp__git__git_commit"]["requires_approval"] is True
+    assert names["mcp__git__git_commit"]["tier"] == "exec"
 
 def test_propose_patch_accepts_small_edits(tmp_path, repo):
     registry = ToolRegistry()

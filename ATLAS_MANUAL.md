@@ -646,8 +646,12 @@ All MCP server configs live in `mcp/`:
 |---|---|
 | `mcp/index.json` | Master registry of all MCP servers |
 | `mcp/playwright.json` | Playwright browser bridge config |
-| `mcp/filesystem.json` | Repo filesystem read/write access |
-| `mcp/git.json` | Git status, diff, log (commit/push require approval) |
+| `mcp/filesystem.json` | Disabled until isolation and path enforcement are verified; built-in repo tools remain available |
+| `mcp/git.json` | Allowlisted Git tools; mutations require approval, and push is never exposed |
+
+The filesystem manifest's `denied_paths` is metadata, not an enforced secret
+filter. Tenant MCP processes are unavailable until isolation and path
+enforcement are implemented; a working directory is not a sandbox.
 
 ### Human gate
 

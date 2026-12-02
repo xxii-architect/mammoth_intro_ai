@@ -143,6 +143,22 @@ def test_mcp_catalog_uses_runtime_bridge_not_launcher_as_health(monkeypatch, tmp
     assert result["tools"] == ["read"]
 
 
+def test_tenant_mcp_catalog_reports_isolation_block(monkeypatch, tmp_path):
+    from mammoth_os.agent_loop.mcp_client import MCPBridge, MCPServerConfig
+
+    monkeypatch.setattr(api_server, "_AUTH_REQUIRED", False)
+    monkeypatch.setattr("shutil.which", lambda command: str(tmp_path / command))
+    server = MCPServerConfig(id="tenant", label="Tenant", command="npx",
+                             tools=["read_file"], access="tenant", category="repo")
+    monkeypatch.setattr(api_server, "_AGENT_MCP", MCPBridge(tmp_path, [server]))
+    monkeypatch.setattr(api_server, "_load_mcp_index", lambda: {"servers": [{"id": "tenant", "config": "tenant"}]})
+    monkeypatch.setattr(api_server, "_load_mcp_server_config", lambda path: {"command": "npx", "access": "tenant"})
+    result = asyncio.run(api_server.get_mcp_servers())["servers"][0]
+    assert result["status"] == "blocked_isolation"
+    assert result["workflow_ready"] is False
+    assert result["tools"] == []
+
+
 def test_mcp_runtime_state_distinguishes_context_connection_and_setup(monkeypatch, tmp_path):
     from mammoth_os.agent_loop.mcp_client import MCPBridge, MCPServerConfig
     from mammoth_os.agent_loop.tools import ToolContext

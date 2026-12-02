@@ -236,7 +236,7 @@ const repoContextRules = [
   },
   {
     title: 'Read Modules status literally',
-    body: 'The owner/admin Modules view refreshes backend snapshots every 30 seconds and reports fetch failures. Catalog-only agents are unknown; discovered source files and integrated helpers are not claimed running or healthy. An MCP launcher being present means configured, not a verified connection. Connected means a live initialized MCP client in the current context. Needs context requires an authorized repository selection; needs setup requires backend configuration. Merely viewing Modules does not launch MCP servers. Platform repository and approval restrictions are unchanged.',
+    body: 'The owner/admin Modules view refreshes backend snapshots every 30 seconds and reports fetch failures. Catalog-only agents are unknown; discovered source files and integrated helpers are not claimed running or healthy. An MCP launcher being present means configured, not a verified connection. Connected means a live initialized MCP client in the current context. Needs context requires an authorized repository selection; needs setup requires backend configuration. The external filesystem bridge is disabled, and tenant MCP servers remain blocked until process isolation and path enforcement are implemented. Built-in repository tools remain available. Merely viewing Modules does not launch MCP servers.',
   },
   {
     title: 'Color roles and keyboard focus',

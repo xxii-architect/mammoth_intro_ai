@@ -8,7 +8,7 @@
     "."
   ],
   "env": {},
-  "enabled": true,
+  "enabled": false,
   "transport": "stdio",
   "access": "admin",
   "allowed_paths": [
@@ -33,8 +33,9 @@
     "get_file_info"
   ],
   "notes": [
-    "Repo root is the allowed root. No paths outside the project are accessible.",
-    "Secrets (.env, .env.admin) are in the denied list \u2014 the MCP server will refuse those reads.",
+    "Disabled until filesystem isolation and path enforcement are implemented and verified. Use the built-in repository tools in Mammoth Mind.",
+    "The configured repository root is passed to the external filesystem server; its path restrictions must be independently verified.",
+    "denied_paths is metadata only: the Mammoth Mind MCP bridge does not enforce it. Do not rely on it to protect secrets.",
     "Write operations should go through human approval gate before commit."
   ]
 }

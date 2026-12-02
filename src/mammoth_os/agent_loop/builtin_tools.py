@@ -2,7 +2,8 @@
 
 Repository tools only ever operate on ``ctx.repo_root``, which is resolved by
 :class:`mammoth_os.repo_access.RepoAccessPolicy` before a run starts. They never
-accept absolute paths, never follow symlinks, and never read secret files.
+accept absolute paths, reject symlinks and known secret-name patterns, and do
+not claim to identify every secret.
 """
 
 from __future__ import annotations
@@ -36,8 +37,8 @@ MAX_LIST = 300
 
 
 def is_secret_path(rel: str) -> bool:
-    name = rel.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    return any(fnmatch.fnmatch(name, pattern) for pattern in SECRET_PATTERNS)
+    parts = rel.replace("\\", "/").lower().split("/")
+    return any(fnmatch.fnmatch(part, pattern) for part in parts for pattern in SECRET_PATTERNS)
 
 
 def safe_repo_path(root: Path, rel: Any) -> Optional[Path]:
@@ -46,7 +47,7 @@ def safe_repo_path(root: Path, rel: Any) -> Optional[Path]:
     if not text or text.startswith("/") or ":" in text:
         return None
     parts = [p for p in text.split("/") if p not in {"", "."}]
-    if any(p == ".." for p in parts) or (parts and parts[0] == ".git"):
+    if any(p == ".." or p.lower() == ".git" for p in parts):
         return None
     if is_secret_path(text):
         return None
@@ -78,7 +79,8 @@ def _list_files(args: Dict[str, Any], ctx: ToolContext) -> Dict[str, Any]:
     files: List[str] = []
     truncated = False
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not (Path(dirpath) / d).is_symlink())
+        dirnames[:] = sorted(d for d in dirnames if d.lower() not in SKIP_DIRS
+                             and not is_secret_path(d) and not (Path(dirpath) / d).is_symlink())
         for filename in sorted(filenames):
             full = Path(dirpath) / filename
             if full.is_symlink():
