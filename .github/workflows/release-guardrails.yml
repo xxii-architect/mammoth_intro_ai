@@ -72,3 +72,26 @@ jobs:
       - name: Stop dedicated fixture database
         if: always()
         run: docker rm -f mammoth-admission-ci
+
+  owner-validation-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt pytest
+      - name: Build and verify standard validation profiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --file scripts/owner-validation/Dockerfile \
+            --build-arg NODE_IMAGE=node@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da \
+            --build-arg PYTHON_IMAGE=python@sha256:db3ff2e1800a8581e2c48a27c3995339d47bdf046da21c7627accd3d51053a93 \
+            --tag mammoth-owner-validation:ci .
+          export MAMMOTH_OWNER_VALIDATION_TEST_IMAGE="$(docker image inspect mammoth-owner-validation:ci --format '{{.Id}}')"
+          test -n "$MAMMOTH_OWNER_VALIDATION_TEST_IMAGE"
+          python -m pytest tests/test_owner_validation_image.py -q

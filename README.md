@@ -1127,6 +1127,29 @@ validation support with its own locked dependencies and meaningful checks.
 Do not switch repositories or select unrelated passing tests to bypass this
 boundary. No automatic dependency installation or image pull is added.
 
+For the three standard profiles, `scripts/owner-validation/Dockerfile` builds a
+candidate with Python, pytest and Node. Choose reviewed immutable Linux base
+digests; the Python base must be at least 3.11.8 and Node at least 18. The build
+downloads hash-locked pytest wheels, but execution remains offline:
+
+```powershell
+docker build --file scripts\owner-validation\Dockerfile --build-arg NODE_IMAGE=node@sha256:<reviewed-digest> --build-arg PYTHON_IMAGE=python@sha256:<reviewed-digest> --tag mammoth-owner-validation:reviewed .
+$env:PYTHONPATH = "$PWD\src"
+$env:MAMMOTH_OWNER_VALIDATION_TEST_IMAGE = docker image inspect mammoth-owner-validation:reviewed --format '{{.Id}}'
+python -m pytest tests\test_owner_validation_image.py -q
+python scripts\quality\check_owner_container.py --image $env:MAMMOTH_OWNER_VALIDATION_TEST_IMAGE --output-dir <private-evidence-directory>
+```
+
+The fixture test verifies successful and intentionally failing pytest and Node
+tests through the real executor; strict acceptance checks the trusted isolation
+fixture on that host. Neither proves all repository dependencies, security
+against hostile code, or acceptance on another host. This image has no
+repository-specific dependencies or frontend validator. Review the image,
+dependencies, production-host acceptance and rollback plan before installing or
+configuring it on a backend; keep the existing image available for rollback.
+The release guardrails build this image and run the two profile fixtures in CI;
+that runner evidence is not actual-host acceptance.
+
 Owner proposals also accept `{"path":"src/obsolete-config.ts","delete":true}`.
 Deletion must target an existing permitted file in the frozen base and cannot
 include content/edits. The preview records removal, the candidate excludes the
