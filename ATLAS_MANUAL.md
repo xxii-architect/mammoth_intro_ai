@@ -1388,7 +1388,10 @@ Enable `MAMMOTH_OWNER_EXEC_ENABLED=1` only on an operator-reviewed backend host 
 Docker and a locally installed immutable `MAMMOTH_OWNER_EXEC_IMAGE` digest.
 The reviewed image needs Python 3.11.8+ and any tools/dependencies required by the
 fixed unittest/pytest/Node test profile. Containers share the host kernel and
-are not a hostile-code VM. See the README's **Owner isolated coding validation
+are not a hostile-code VM. The optional `scripts/owner-validation/Dockerfile`
+builds a candidate with pytest and Node; review the image and verify it on the
+actual backend before configuring it. It does not include every repository's
+dependencies. See the README's **Owner isolated coding validation
 pilot** for limits, SDK methods, configuration and benchmark commands.
 
 `python -m mammoth_os.coding_benchmark` measures the harness using known solutions;
