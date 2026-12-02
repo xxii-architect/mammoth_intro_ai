@@ -157,7 +157,8 @@ async def get_mcp_servers():
             "enabled": enabled,
             "available": available,
             **runtime,
-            "tools": [name for name, _ in bridge_server.exposed_tools()] if bridge_server else [],
+            "tools": [name for name, _ in bridge_server.exposed_tools()]
+                if bridge_server and runtime["status"] != "blocked_isolation" else [],
             "access": bridge_server.access if bridge_server else str(cfg.get("access") or "admin"),
             "command": command,
             "transport": cfg.get("transport") or "stdio",

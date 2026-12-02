@@ -1,6 +1,6 @@
 {
   "version": "1",
-  "description": "MammothOS MCP server registry. Each entry maps to a config file in this directory. Set enabled=false to disable without removing the config. Each config's access field (admin|tenant) controls who can see its tools in Mammoth Mind agent runs.",
+  "description": "MammothOS MCP server registry. Each entry maps to a config file in this directory. Set enabled=false to disable without removing the config. Tenant-access servers are unavailable until process isolation and path enforcement are implemented.",
   "servers": [
     {
       "id": "playwright",
@@ -13,10 +13,10 @@
     {
       "id": "filesystem",
       "config": "mcp/filesystem.json",
-      "enabled": true,
+      "enabled": false,
       "category": "repo",
       "label": "Filesystem (Repo)",
-      "description": "Owner/admin only, platform repo scope only. Lets Mammoth Mind inspect project files; mutating calls require approval. Secrets are denied."
+      "description": "Temporarily disabled: the external bridge does not enforce the configured denied_paths list. Built-in repository tools remain available."
     },
     {
       "id": "git",
