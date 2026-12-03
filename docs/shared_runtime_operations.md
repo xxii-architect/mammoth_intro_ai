@@ -80,6 +80,29 @@ checks pass. This is separate from selecting shared JSON storage. Both backends
 are opt-in. The private login-wide ceiling remains additive, using SQLite by
 default or the explicitly selected PostgreSQL backend described below.
 
+When admission is not enabled, policy updates return `tenant_admission_disabled`
+and `policy_outcome: not_saved` without writing. Usage reads still require
+membership. The guard applies per application process, not to privileged
+database RPCs; keep worker configuration consistent and do not treat the
+selector alone as a rollback control.
+
+An unavailable policy update reports `policy_outcome: unknown` when the write
+could not be confirmed, or `saved` if it succeeded but the following usage read
+failed. Reload before deciding on another change; do not automatically retry.
+The Settings UI also requires a successful reload after any failed policy
+request, including a network failure whose write outcome is unknown.
+It rejects malformed usage snapshots and responses for another tenant rather
+than treating them as successful reloads.
+
+On 2026-12-02, a local test process running the candidate API used real hosted
+staging authentication and two disposable tenants. The owner could save a
+policy with admission enabled; disabled admission refused both a new and an
+existing policy update without changing the saved limit. Anonymous and
+cross-tenant requests were denied. An independent exact-ID check confirmed
+removal of the test accounts, tenants, memberships, policies, attempts and
+tenant audit records. This was not a hosted application deployment, provider
+admission test, backup/rollback rehearsal or complete erasure verification.
+
 Settings > Tenant usage controls lists only active memberships. Selecting a
 tenant scopes subsequent UI requests with `X-Mammoth-Tenant-ID`; selection is
 memory-only and keyed to the authenticated user. SDKs can send the same header.

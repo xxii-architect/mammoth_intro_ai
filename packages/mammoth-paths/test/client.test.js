@@ -36,6 +36,25 @@ test('tenant usage and integer microUSD ceilings preserve explicit scope without
   assert.equal(calls.length, count)
 })
 
+test('tenant policy errors preserve update outcomes without retries', async () => {
+  for (const outcome of ['saved', 'unknown', 'not_saved']) {
+    const body = outcome === 'not_saved'
+      ? { status: 'error', error: 'Tenant admission is not enabled; tenant policy was not changed.',
+          code: 'tenant_admission_disabled', policy_outcome: outcome }
+      : { status: 'error', error: 'Reload before making another change.', policy_outcome: outcome }
+    const { impl, calls } = fakeFetch({ 'PUT /api/runtime/tenant-usage/policy': { status: 503, body } })
+    const client = createPathsClient({ baseUrl: 'https://x.test', fetch: impl })
+    await assert.rejects(client.setTenantRuntimeLimits('tenant', { dailyTokenLimit: 10, dailyUsdLimitMicros: null }),
+      error => {
+        assert.ok(error instanceof PathsError)
+        assert.equal(error.status, 503)
+        assert.deepEqual(error.payload, body)
+        return true
+      })
+    assert.equal(calls.length, 1)
+  }
+})
+
 test('runtime usage and explicit ceilings use matching wire fields without retries', async () => {
   const body = { contract: 'mammoth.runtime-usage.v1', daily_token_limit: 0 }
   const { impl, calls } = fakeFetch({

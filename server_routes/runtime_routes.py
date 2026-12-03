@@ -92,14 +92,24 @@ async def runtime_tenant_usage(tenant_id: str):
 
 @app.put("/api/runtime/tenant-usage/policy")
 async def runtime_tenant_usage_policy(body: Dict[str, Any]):
-    from mammoth_os.tenant_admission import TenantLedger
+    from mammoth_os.tenant_admission import TenantLedger, TenantPolicyUpdateUnavailable
     from mammoth_os.runtime_ledger import RuntimeLimitReached
 
     if set(body) != {"tenant_id", "daily_token_limit", "daily_usd_limit_micros"}:
         return JSONResponse({"status": "error", "error": "Provide tenant_id, daily_token_limit and daily_usd_limit_micros only."}, status_code=400)
+    if os.environ.get("MAMMOTH_USAGE_BACKEND", "local") != "supabase":
+        return JSONResponse({
+            "status": "error",
+            "error": "Tenant admission is not enabled; tenant policy was not changed.",
+            "code": "tenant_admission_disabled",
+            "policy_outcome": "not_saved",
+        }, status_code=503)
     try:
         return TenantLedger(_current_request_user_id(), body["tenant_id"]).set_limits(
             body["daily_token_limit"], body["daily_usd_limit_micros"])
+    except TenantPolicyUpdateUnavailable as exc:
+        logger.exception("Tenant policy update could not be fully confirmed (outcome: %s)", exc.outcome)
+        return JSONResponse({"status": "error", "error": str(exc), "policy_outcome": exc.outcome}, status_code=503)
     except RuntimeLimitReached as exc:
         return JSONResponse({"status": "error", "error": str(exc)}, status_code=403)
     except (ValueError, TypeError, AttributeError) as exc:

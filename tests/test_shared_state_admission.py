@@ -19,6 +19,125 @@ from mammoth_os.llm_completion import Completion, complete
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.mark.parametrize("backend", [None, "local"])
+def test_tenant_policy_disabled_does_not_write_and_usage_remains_scoped(monkeypatch, backend):
+    import api_server
+    import mammoth_os.tenant_admission as admission
+    from fastapi.testclient import TestClient
+
+    user_id, outsider_id, tenant_id = (str(uuid.uuid4()) for _ in range(3))
+    calls = []
+
+    def rpc(name, params):
+        calls.append((name, params["p_user"]))
+        assert name == "mammoth_runtime_usage"
+        return ({"contract": "mammoth.tenant-usage.v1"} if params["p_user"] == user_id
+                else {"error": "membership_required"})
+
+    if backend is None:
+        monkeypatch.delenv("MAMMOTH_USAGE_BACKEND", raising=False)
+    else:
+        monkeypatch.setenv("MAMMOTH_USAGE_BACKEND", backend)
+    monkeypatch.setattr(admission, "service_rpc", rpc)
+    monkeypatch.setattr(api_server, "_completion_ledger", lambda: None)
+    monkeypatch.setattr(api_server, "_AUTH_REQUIRED", True)
+    monkeypatch.setattr(api_server, "_resolve_supabase_user", lambda token: {
+        "id": token, "email": "", "is_admin": False,
+    })
+    body = {"tenant_id": tenant_id, "daily_token_limit": 10, "daily_usd_limit_micros": None}
+    with TestClient(api_server.app) as client:
+        assert client.put("/api/runtime/tenant-usage/policy", json=body).status_code == 401
+        response = client.put("/api/runtime/tenant-usage/policy",
+                              headers={"Authorization": f"Bearer {user_id}"}, json=body)
+        assert response.status_code == 503
+        assert response.json() == {
+            "status": "error",
+            "error": "Tenant admission is not enabled; tenant policy was not changed.",
+            "code": "tenant_admission_disabled",
+            "policy_outcome": "not_saved",
+        }
+        assert calls == []
+        assert client.get(f"/api/runtime/tenant-usage?tenant_id={tenant_id}",
+                          headers={"Authorization": f"Bearer {user_id}"}).status_code == 200
+        assert client.get(f"/api/runtime/tenant-usage?tenant_id={tenant_id}",
+                          headers={"Authorization": f"Bearer {outsider_id}"}).status_code == 403
+        assert client.get(f"/api/runtime/tenant-usage?tenant_id={tenant_id}").status_code == 401
+    assert calls == [("mammoth_runtime_usage", user_id), ("mammoth_runtime_usage", outsider_id)]
+
+
+def test_tenant_policy_enabled_keeps_membership_checks(monkeypatch):
+    import api_server
+    import mammoth_os.tenant_admission as admission
+    from fastapi.testclient import TestClient
+
+    owner_id, member_id, tenant_id = (str(uuid.uuid4()) for _ in range(3))
+    calls = []
+
+    def rpc(name, params):
+        calls.append((name, params["p_user"]))
+        if name == "mammoth_runtime_policy":
+            return {"saved": True} if params["p_user"] == owner_id else {"error": "tenant_admin_required"}
+        assert name == "mammoth_runtime_usage"
+        return {"contract": "mammoth.tenant-usage.v1"}
+
+    monkeypatch.setenv("MAMMOTH_USAGE_BACKEND", "supabase")
+    monkeypatch.setattr(admission, "service_rpc", rpc)
+    monkeypatch.setattr(api_server, "_AUTH_REQUIRED", True)
+    monkeypatch.setattr(api_server, "_resolve_supabase_user", lambda token: {
+        "id": token, "email": "", "is_admin": False,
+    })
+    monkeypatch.setattr(api_server, "_completion_ledger", lambda: None)
+    body = {"tenant_id": tenant_id, "daily_token_limit": 10, "daily_usd_limit_micros": None}
+    with TestClient(api_server.app) as client:
+        assert client.put("/api/runtime/tenant-usage/policy",
+                          headers={"Authorization": f"Bearer {owner_id}"}, json=body).status_code == 200
+        assert client.put("/api/runtime/tenant-usage/policy",
+                          headers={"Authorization": f"Bearer {member_id}"}, json=body).status_code == 403
+    assert calls == [("mammoth_runtime_policy", owner_id), ("mammoth_runtime_usage", owner_id),
+                     ("mammoth_runtime_policy", member_id)]
+
+
+@pytest.mark.parametrize(("failure", "outcome"), [
+    ("write", "unknown"), ("unconfirmed", "unknown"), ("refresh", "saved"), ("revoked", "saved"),
+])
+def test_tenant_policy_api_reports_partial_or_unknown_outcome(monkeypatch, failure, outcome):
+    import api_server
+    import mammoth_os.tenant_admission as admission
+    from fastapi.testclient import TestClient
+
+    user_id, tenant_id = str(uuid.uuid4()), str(uuid.uuid4())
+    calls = []
+
+    def rpc(name, params):
+        calls.append(name)
+        if name == "mammoth_runtime_policy":
+            if failure == "write":
+                raise StateUnavailable("private backend details")
+            return {"saved": failure != "unconfirmed"}
+        if failure == "revoked":
+            return {"error": "membership_required"}
+        raise StateUnavailable("private backend details")
+
+    monkeypatch.setattr(admission, "service_rpc", rpc)
+    monkeypatch.setenv("MAMMOTH_USAGE_BACKEND", "supabase")
+    monkeypatch.setattr(api_server, "_AUTH_REQUIRED", True)
+    monkeypatch.setattr(api_server, "_resolve_supabase_user", lambda token: {
+        "id": user_id, "email": "", "is_admin": False,
+    })
+    monkeypatch.setattr(api_server, "_completion_ledger", lambda: None)
+    with TestClient(api_server.app) as client:
+        response = client.put("/api/runtime/tenant-usage/policy",
+                              headers={"Authorization": "Bearer fixture"},
+                              json={"tenant_id": tenant_id, "daily_token_limit": 10,
+                                    "daily_usd_limit_micros": None})
+    assert response.status_code == 503
+    assert response.json()["policy_outcome"] == outcome
+    assert "Reload before" in response.json()["error"]
+    assert "private backend details" not in response.text
+    assert calls == (["mammoth_runtime_policy", "mammoth_runtime_usage"]
+                     if outcome == "saved" else ["mammoth_runtime_policy"])
+
+
 def test_local_conflicts_append_merge_and_corruption(tmp_path):
     store = JsonStateStore(tmp_path)
     path = tmp_path / "notes.json"

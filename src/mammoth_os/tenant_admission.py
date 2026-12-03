@@ -6,6 +6,16 @@ from .runtime_ledger import RuntimeLimitReached
 from .shared_state import StateUnavailable, service_rpc
 
 
+class TenantPolicyUpdateUnavailable(StateUnavailable):
+    def __init__(self, outcome):
+        self.outcome = outcome
+        if outcome == "saved":
+            message = "Tenant policy was saved, but its latest usage could not be read. Reload before making another change."
+        else:
+            message = "Tenant policy update could not be confirmed and may have been saved. Reload before making another change."
+        super().__init__(message)
+
+
 def memberships(user_id, rpc=None):
     rpc = rpc or service_rpc
     return rpc("mammoth_runtime_memberships", {"p_user": str(uuid.UUID(user_id))})
@@ -53,10 +63,16 @@ class TenantLedger:
         for value, maximum in ((tokens, 1_000_000_000), (usd_micros, 1_000_000_000_000)):
             if value is not None and (type(value) is not int or not 0 <= value <= maximum):
                 raise ValueError("Limits must be null or bounded non-negative whole numbers.")
-        result = self._call("mammoth_runtime_policy", p_tokens=tokens, p_usd_micros=usd_micros)
+        try:
+            result = self._call("mammoth_runtime_policy", p_tokens=tokens, p_usd_micros=usd_micros)
+        except StateUnavailable as exc:
+            raise TenantPolicyUpdateUnavailable("unknown") from exc
         if result.get("saved") is not True:
-            raise StateUnavailable("Tenant policy was not confirmed.")
-        return self.snapshot()
+            raise TenantPolicyUpdateUnavailable("unknown")
+        try:
+            return self.snapshot()
+        except (StateUnavailable, RuntimeLimitReached) as exc:
+            raise TenantPolicyUpdateUnavailable("saved") from exc
 
 
 class CombinedLedger:

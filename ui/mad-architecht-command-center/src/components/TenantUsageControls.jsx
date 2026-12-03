@@ -15,7 +15,15 @@ export default function TenantUsageControls() {
   const [error, setError] = useState('')
   const admin = ['owner', 'admin'].includes(tenants.find(item => item.tenant_id === selected)?.role)
 
-  const apply = data => {
+  const apply = (data, tenantId) => {
+    const nonnegativeInteger = value => Number.isSafeInteger(value) && value >= 0
+    const limit = (value, maximum) => value === null || (nonnegativeInteger(value) && value <= maximum)
+    if (!data || data.contract !== 'mammoth.tenant-usage.v1' || data.tenant_id !== tenantId
+      || !limit(data.daily_token_limit, 1000000000) || !limit(data.daily_usd_limit_micros, 1000000000000)
+      || !['estimated_usd_micros', 'unknown_price_attempts', 'unknown_attempts', 'reported_tokens', 'unresolved_reserved_tokens']
+        .every(key => nonnegativeInteger(data[key]))) {
+      throw new Error('Tenant usage response is invalid. Reload tenant usage before another change.')
+    }
     setSnapshot(data)
     setTokens(data.daily_token_limit == null ? '' : String(data.daily_token_limit))
     setDollars(data.daily_usd_limit_micros == null ? '' : (data.daily_usd_limit_micros / 1000000).toFixed(6))
@@ -42,7 +50,7 @@ export default function TenantUsageControls() {
       setTenantScope(user?.id, tenantId)
       if (tenantId) {
         const data = await api(`/runtime/tenant-usage?tenant_id=${encodeURIComponent(tenantId)}`)
-        if (request === generation.current) apply(data)
+        if (request === generation.current) apply(data, tenantId)
       }
     } catch (err) {
       if (request === generation.current) setError(err.message || 'Tenant usage could not be loaded.')
@@ -63,6 +71,7 @@ export default function TenantUsageControls() {
   const save = async event => {
     event.preventDefault()
     const request = ++generation.current
+    let submitted = false
     setBusy(true)
     setError('')
     try {
@@ -77,12 +86,17 @@ export default function TenantUsageControls() {
         micros = Number(whole) * 1000000 + Number(fraction.padEnd(6, '0'))
         if (!Number.isSafeInteger(micros) || micros > 1000000000000) throw new Error('The maximum daily USD ceiling is 1000000.')
       }
+      submitted = true
       const data = await api('/runtime/tenant-usage/policy', { method: 'PUT', body: {
         tenant_id: selected, daily_token_limit: dailyTokens, daily_usd_limit_micros: micros,
       } })
-      if (request === generation.current) apply(data)
+      if (request === generation.current) apply(data, selected)
     } catch (err) {
-      if (request === generation.current) setError(err.message || 'Tenant policy could not be saved.')
+      if (request === generation.current) {
+        if (submitted) setSnapshot(null)
+        const message = err.message || 'Tenant policy could not be saved.'
+        setError(submitted && !/reload/i.test(message) ? `${message} Reload tenant usage before another change.` : message)
+      }
     } finally {
       if (request === generation.current) setBusy(false)
     }
@@ -92,7 +106,8 @@ export default function TenantUsageControls() {
     <h2 style={{ fontSize: '1rem' }}>Tenant usage controls</h2>
     <p>Shared UTC-day admission across tenant members. Estimated USD is not a provider invoice or Copilot credits.
       The private login ceiling remains additive.</p>
-    {enabled === false && <p>Shared tenant admission is not enabled on this deployment. Private login limits do not enforce a tenant budget.</p>}
+    {enabled === false && <p>Shared tenant admission is not enabled on this deployment. Tenant policy changes are unavailable;
+      private login limits do not enforce a tenant budget.</p>}
     {enabled && <>
       <label>Active billing tenant
         <select aria-label="Active billing tenant" disabled={busy} value={selected} onChange={event => load(event.target.value)}>
