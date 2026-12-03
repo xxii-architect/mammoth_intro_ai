@@ -687,9 +687,13 @@ The deploy workflow now runs release guardrail tests first and only deploys when
 - pushes to `main`
 - manual workflow dispatch
 
-Recommended branch protection policy:
-- require `Release Guardrails / guardrails` to pass before merge
-- require `CI / tests` to pass before merge
+As of 2026-12-02, `main` requires pull requests, resolved conversations and
+the current CI, SDK, release-guardrail, PostgreSQL, validator-image, Python and
+UI checks. These protections apply to administrators and disallow force pushes
+and branch deletion. The repository currently has one collaborator, so the
+required approval count is zero; independent review is not enforced. Revisit
+that setting when an independent reviewer is available. Green sandbox
+diagnostics do not certify container isolation.
 
 ### GitHub repository secrets (set once under Settings → Environments → production)
 

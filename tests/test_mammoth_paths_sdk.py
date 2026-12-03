@@ -95,6 +95,22 @@ def test_tenant_usage_limits_and_scope_header(backend):
     assert all(row["headers"]["X-Mammoth-Tenant-Id"] == "tenant" for row in backend.requests)
 
 
+@pytest.mark.parametrize("outcome", ["saved", "unknown", "not_saved"])
+def test_tenant_policy_error_preserves_outcome_without_retry(backend, outcome):
+    payload = {"status": "error", "error": "Reload before making another change.", "policy_outcome": outcome}
+    if outcome == "not_saved":
+        payload.update(error="Tenant admission is not enabled; tenant policy was not changed.",
+                       code="tenant_admission_disabled")
+    backend.route("PUT", "/api/runtime/tenant-usage/policy", status=503, body=payload)
+    with pytest.raises(PathsError) as error:
+        MammothPaths(backend.url).set_tenant_runtime_limits(
+            "tenant", daily_token_limit=10, daily_usd_limit_micros=None,
+        )
+    assert error.value.status == 503
+    assert error.value.payload == payload
+    assert len(backend.requests) == 1
+
+
 def test_runtime_usage_and_ceiling_match_wire_contract(backend):
     snapshot = {"contract": "mammoth.runtime-usage.v1", "daily_token_limit": 0}
     backend.route("GET", "/api/runtime/usage", body=snapshot)

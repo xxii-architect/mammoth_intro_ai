@@ -3,11 +3,17 @@ const fs = require('node:fs')
 const path = require('node:path')
 const baseURL = process.env.ATLAS_UI_URL || 'http://127.0.0.1:5194'
 
+const tenantSnapshot = (overrides = {}) => ({
+  contract: 'mammoth.tenant-usage.v1', tenant_id: 'tenant-one',
+  estimated_usd_micros: 0, unknown_price_attempts: 0, unknown_attempts: 0,
+  reported_tokens: 0, unresolved_reserved_tokens: 0, daily_token_limit: null, daily_usd_limit_micros: null,
+  ...overrides,
+})
+
 test('Tenant ceilings use exact microUSD, backend membership and explicit errors', async ({ page }) => {
   const requests = []
   let fail = false
-  const snapshot = { contract: 'mammoth.tenant-usage.v1', daily_token_limit: null, daily_usd_limit_micros: null,
-    estimated_usd_micros: 123, reported_tokens: 2, unresolved_reserved_tokens: 10, unknown_attempts: 1, unknown_price_attempts: 0 }
+  const snapshot = tenantSnapshot({ estimated_usd_micros: 123, reported_tokens: 2, unresolved_reserved_tokens: 10, unknown_attempts: 1 })
   const errors = await mount(page, 'components/TenantUsageControls', {
     '/api/runtime/tenants': { enabled: true, tenants: [{ tenant_id: 'tenant-one', name: 'Fixture', role: 'owner' }] },
     '/api/runtime/tenant-usage': snapshot,
@@ -37,15 +43,115 @@ test('Tenant ceilings use exact microUSD, backend membership and explicit errors
   expect(errors).toEqual([])
 })
 
+test('Disabled tenant admission explains that policy changes are unavailable', async ({ page }) => {
+  await mount(page, 'components/TenantUsageControls', {
+    '/api/runtime/tenants': { enabled: false, tenants: [] },
+  })
+  await expect(page.getByText('Tenant policy changes are unavailable', { exact: false })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save tenant ceilings' })).toHaveCount(0)
+})
+
+for (const outcome of ['saved', 'unknown']) {
+  test(`Tenant policy ${outcome} failure requires a successful reload`, async ({ page }) => {
+    let writes = 0
+    let failReload = false
+    await mount(page, 'components/TenantUsageControls', {
+      '/api/runtime/tenants': { enabled: true, tenants: [{ tenant_id: 'tenant-one', name: 'Fixture', role: 'owner' }] },
+      '/api/runtime/tenant-usage': () => failReload
+        ? { status: 503, body: JSON.stringify({ error: 'Usage unavailable' }) }
+        : tenantSnapshot(),
+      '/api/runtime/tenant-usage/policy': () => {
+        writes += 1
+        return { status: 503, body: JSON.stringify({ status: 'error', policy_outcome: outcome,
+          error: outcome === 'saved' ? 'Tenant policy was saved.' : 'Tenant policy update could not be confirmed.' }) }
+      },
+    })
+    await expect(page.getByRole('status')).toBeVisible()
+    await page.getByLabel('Daily tenant token ceiling').fill('10')
+    await page.getByRole('button', { name: 'Save tenant ceilings' }).click()
+    await expect(page.getByRole('alert')).toContainText('Reload tenant usage')
+    await expect(page.getByRole('button', { name: 'Save tenant ceilings' })).toBeDisabled()
+    expect(writes).toBe(1)
+    failReload = true
+    await page.getByRole('button', { name: 'Reload tenant usage' }).click()
+    await expect(page.getByRole('alert')).toContainText('Usage unavailable')
+    await expect(page.getByRole('button', { name: 'Save tenant ceilings' })).toBeDisabled()
+    failReload = false
+    await page.getByRole('button', { name: 'Reload tenant usage' }).click()
+    await expect(page.getByRole('button', { name: 'Save tenant ceilings' })).toBeEnabled()
+    expect(writes).toBe(1)
+  })
+}
+
+test('Tenant policy network failure requires reload without retrying the write', async ({ page }) => {
+  let writes = 0
+  await mount(page, 'components/TenantUsageControls', {
+    '/api/runtime/tenants': { enabled: true, tenants: [{ tenant_id: 'tenant-one', name: 'Fixture', role: 'owner' }] },
+    '/api/runtime/tenant-usage': tenantSnapshot(),
+  })
+  await page.route('**/api/runtime/tenant-usage/policy', route => {
+    writes += 1
+    return route.abort('failed')
+  })
+  await expect(page.getByRole('status')).toBeVisible()
+  await page.getByLabel('Daily tenant token ceiling').fill('10')
+  await page.getByRole('button', { name: 'Save tenant ceilings' }).click()
+  await expect(page.getByRole('alert')).toContainText('Reload tenant usage')
+  await expect(page.getByRole('button', { name: 'Save tenant ceilings' })).toBeDisabled()
+  await page.getByRole('button', { name: 'Reload tenant usage' }).click()
+  await expect(page.getByRole('button', { name: 'Save tenant ceilings' })).toBeEnabled()
+  expect(writes).toBe(1)
+})
+
+test('Tenant policy input errors do not require a reload or send a request', async ({ page }) => {
+  let writes = 0
+  await mount(page, 'components/TenantUsageControls', {
+    '/api/runtime/tenants': { enabled: true, tenants: [{ tenant_id: 'tenant-one', name: 'Fixture', role: 'owner' }] },
+    '/api/runtime/tenant-usage': tenantSnapshot(),
+    '/api/runtime/tenant-usage/policy': () => { writes += 1; return {} },
+  })
+  await expect(page.getByRole('status')).toBeVisible()
+  await page.getByLabel('Daily estimated USD ceiling').fill('bad')
+  await page.getByRole('button', { name: 'Save tenant ceilings' }).click()
+  await expect(page.getByRole('alert')).toContainText('Use non-negative USD')
+  await expect(page.getByRole('button', { name: 'Save tenant ceilings' })).toBeEnabled()
+  expect(writes).toBe(0)
+})
+
 test('Tenant member cannot edit administrative ceilings', async ({ page }) => {
   await mount(page, 'components/TenantUsageControls', {
     '/api/runtime/tenants': { enabled: true, tenants: [{ tenant_id: 'tenant-one', name: 'Fixture', role: 'member' }] },
-    '/api/runtime/tenant-usage': { estimated_usd_micros: 0, unknown_price_attempts: 0, unknown_attempts: 0,
-      reported_tokens: 0, unresolved_reserved_tokens: 0, daily_token_limit: 0, daily_usd_limit_micros: 0 },
+    '/api/runtime/tenant-usage': tenantSnapshot({ daily_token_limit: 0, daily_usd_limit_micros: 0 }),
   })
   await expect(page.getByRole('status')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Save tenant ceilings' })).toBeDisabled()
   await expect(page.getByLabel('Daily tenant token ceiling')).toBeDisabled()
+})
+
+test('Tenant policy recovery rejects malformed or wrong-tenant successful responses', async ({ page }) => {
+  let usage = tenantSnapshot()
+  let writes = 0
+  await mount(page, 'components/TenantUsageControls', {
+    '/api/runtime/tenants': { enabled: true, tenants: [{ tenant_id: 'tenant-one', name: 'Fixture', role: 'owner' }] },
+    '/api/runtime/tenant-usage': () => usage,
+    '/api/runtime/tenant-usage/policy': () => { writes += 1; return {} },
+  })
+  await expect(page.getByRole('status')).toBeVisible()
+  await page.getByRole('button', { name: 'Save tenant ceilings' }).click()
+  await expect(page.getByRole('alert')).toContainText('Tenant usage response is invalid')
+  await expect(page.getByRole('button', { name: 'Save tenant ceilings' })).toBeDisabled()
+
+  for (const invalid of [{}, tenantSnapshot({ tenant_id: 'other-tenant' }), tenantSnapshot({ daily_token_limit: '10' })]) {
+    usage = invalid
+    await page.getByRole('button', { name: 'Reload tenant usage' }).click()
+    await expect(page.getByRole('alert')).toContainText('Tenant usage response is invalid')
+    await expect(page.getByRole('button', { name: 'Save tenant ceilings' })).toBeDisabled()
+  }
+  usage = tenantSnapshot({ daily_token_limit: 10 })
+  await page.getByRole('button', { name: 'Reload tenant usage' }).click()
+  await expect(page.getByLabel('Daily tenant token ceiling')).toHaveValue('10')
+  await expect(page.getByRole('button', { name: 'Save tenant ceilings' })).toBeEnabled()
+  expect(writes).toBe(1)
 })
 
 test('Runtime token ceiling is explicit, preserves zero and surfaces errors without retries', async ({ page }) => {
