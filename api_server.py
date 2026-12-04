@@ -32,6 +32,28 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from dotenv import dotenv_values, load_dotenv
 
+
+class _AccessTokenLogFilter(logging.Filter):
+    _token = re.compile(r"""(?<![A-Za-z0-9_])access_token=[^&\s"'#]*""")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        def redact(value: Any) -> Any:
+            if isinstance(value, str):
+                return self._token.sub("access_token=[REDACTED]", value)
+            return value
+
+        record.msg = redact(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(redact(value) for value in record.args)
+        elif isinstance(record.args, dict):
+            record.args = {key: redact(value) for key, value in record.args.items()}
+        return True
+
+
+_access_token_log_filter = _AccessTokenLogFilter()
+logging.getLogger("uvicorn.access").addFilter(_access_token_log_filter)
+logging.getLogger("uvicorn.error").addFilter(_access_token_log_filter)
+
 # ── ensure src/ is on path ──────────────────────────────────────────────────
 ROOT = Path(__file__).parent
 sys.path.insert(0, str(ROOT / "src"))
