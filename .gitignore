@@ -1,14 +1,40 @@
+# ============================================================
+# MammothOS - Git Ignore Rules
+# ============================================================
+
 # Environment files
 .env
-.env.local
-.env.admin
+.env.*
+!.env.example
+!**/.env.example
 
-# Python cache
-__pycache__/
-*.pyc
-
-# Virtual environment
+# Python virtual environments
 .venv/
+venv/
+env/
+ENV/
+
+# Python cache / generated metadata
+__pycache__/
+*.py[cod]
+*.egg-info/
+src/mammoth_os.egg-info/
+mammoth_os.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+coverage/
+.coverage
+
+# Node / UI dependencies and build output
+node_modules/
+ui/**/node_modules/
+ui/**/dist/
+ui/**/.vite/
+
+# Keep the canonical UI lockfile tracked
+ui/**/package-lock.json
+!ui/mad-architecht-command-center/package-lock.json
 
 # OS junk
 .DS_Store
@@ -18,7 +44,7 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Logs and backups
+# Logs, patches, backups, and local reports
 logs/
 *.log
 fail.log
@@ -27,68 +53,58 @@ patch.diff
 migration_v2_*.log
 _pre_enterprise_backup/
 _pre_migration_snapshot_*/
+generated_reports/
 
-# Build artifacts
-*.egg-info/
-src/mammoth_os.egg-info/
-mammoth_os.egg-info/
-
-# Node / UI
-node_modules/
-ui/**/node_modules/
-ui/**/dist/
-ui/**/.vite/
-ui/**/package-lock.json
-!ui/mad-architecht-command-center/package-lock.json
-
-# Python test cache
-.pytest_cache/
-coverage/
-.coverage
-
-# Runtime data / local session state
+# MammothOS runtime / local state
 .mammoth/*.json
 .mammoth/*.jsonl
 .mammoth/**/*.transaction.lock
 .mammoth/seccomp.json
-src/.mammoth/
-test-approval.txt
-
-# Local Netlify folder
-.netlify
-
-# Deployment-local UI environment and generated report artifacts
-ui/mad-architecht-command-center/.env.production
-generated_reports/
-# MCP browser profile and temp browser data
-tmp/
-mcp/playwright-profile/
-
-# Local session/operator scratch docs
-COMPLETION_CHECKLIST.md
-IMPLEMENTATION_SUMMARY.md
-PROVENANCE_QUICK_REFERENCE.md
-TEAM_WORKFLOWS_QUICKSTART.md
-
-# MammothOS runtime/generated local data
 .mammoth/chat_threads/
 .mammoth/uploads/
 .mammoth/atlas_files/
 .mammoth/atlas_state/
-
-# Local Python environments
-venv/
-.venv/
-.mammoth/atlas_state/
-
-# Runtime-generated research documents
-generated_docs/
-*.docx
-
-# Tenant repo sandboxes and per-user repo source registries (never commit)
 .mammoth/tenant_repos/
 .mammoth/repo_sources/
 .mammoth/agent_runs/
 .mammoth/runtime_usage/
 .mammoth/owner_executions/
 .mammoth/owner_benchmarks/
+src/.mammoth/
+test-approval.txt
+
+# Browser automation / authentication state
+tmp/
+mcp/playwright-profile/
+playwright/.auth/
+.browser-data/
+user-data-dir/
+cookies.json
+session.json
+storage-state.json
+storage_state.json
+
+# Private keys / credential files
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+credentials*
+
+# Deployment-local configuration
+ui/mad-architecht-command-center/.env.production
+
+# Netlify local state
+.netlify/
+
+# Runtime-generated documents
+generated_docs/
+*.docx
+
+# Local session / operator scratch documentation
+COMPLETION_CHECKLIST.md
+IMPLEMENTATION_SUMMARY.md
+PROVENANCE_QUICK_REFERENCE.md
+TEAM_WORKFLOWS_QUICKSTART.md
