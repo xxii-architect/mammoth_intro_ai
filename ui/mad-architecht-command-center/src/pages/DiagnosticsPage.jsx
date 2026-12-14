@@ -27,6 +27,7 @@ export default function DiagnosticsPage() {
   const [activityStream, setActivityStream] = useState([])
   const [taskStream, setTaskStream] = useState([])
   const [approvalStream, setApprovalStream] = useState([])
+  const [error, setError] = useState('')
 
   const loadHealth = async () => {
     try {
@@ -80,12 +81,15 @@ export default function DiagnosticsPage() {
 
   const runAudit = async () => {
     setBusy(true)
+    setError('')
     try {
       const { result, history: nextHistory } = await runSystemSelfAudit()
       setHistory(nextHistory)
       setSelectedId(result.id)
       setHealth(prev => prev || null)
       await refreshAll()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Diagnostics could not be completed.')
     } finally {
       setBusy(false)
     }
@@ -164,6 +168,7 @@ export default function DiagnosticsPage() {
           <p style={{ fontSize: '0.84rem', color: 'var(--txt-sec)', maxWidth: 720, lineHeight: 1.6 }}>
             MammothOS can now self-evaluate. This page keeps a history of shell audits, ATLAS eval health, model routing visibility, and current platform diagnostics, including service triage and runtime fallback state.
           </p>
+          {error && <p role="alert" style={{ color: '#f87171', fontSize: '0.8rem', maxWidth: 720 }}>{error}</p>}
         </div>
         <div className="page-header__actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           <button
