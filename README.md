@@ -319,3 +319,77 @@ PROVENANCE_CONTRACT.md
                   | State / Storage   |
                   | Runtime / History |
                   +-------------------+
+```
+
+**Conceptual overview:** This diagram shows the major relationships in
+MammothOS rather than every service, storage backend, agent, or runtime path.
+Individual components vary in maturity and continue to evolve.
+
+## What I'm Learning
+
+MammothOS has become a practical way for me to learn by building.
+
+Through the project, I'm continuing to develop my understanding of Python,
+software architecture, APIs, databases, frontend/backend integration, AI
+evaluation, agent orchestration, testing, deployment, security boundaries,
+observability, and human-in-the-loop system design.
+
+I don't consider myself an expert in all of these areas. The value of the
+project for me is having real problems that force me to go beyond surface-level
+familiarity: understand why something failed, test assumptions, compare
+approaches, document limitations, and improve the system based on what I learn.
+
+AI-assisted development is part of that process, but so are reviewing generated
+work, debugging it, testing it, rejecting bad approaches, and gradually becoming
+less dependent on tools for concepts I have learned to understand myself.
+
+## Current Status & Limitations
+
+MammothOS is an active development and learning project.
+
+Some systems are implemented and regularly exercised through the application
+and test suite. Others remain experimental, partially implemented, dependent on
+configuration, or represented by active roadmaps.
+
+Documentation intentionally distinguishes between concepts such as configured
+capability and verified health, structural validation and factual correctness,
+proposal and execution, and completed versus unknown outcomes.
+
+The repository should be read as an evolving engineering record, not as a claim
+that every documented capability is production-ready.
+
+Active gaps and future work are tracked in the project's
+[roadmap and engineering documentation](docs/README.md#active-working-context).
+
+## Explore MammothOS
+
+Want to go deeper?
+
+- **Live project:** [MammothOS Command Center](https://command.truexxiisupply.com)
+- **Feature Handbook:** [practical feature explanations and use cases](docs/public/mammothos_feature_handbook.md)
+- **ATLAS Manual:** [adaptive learning and tutor documentation](ATLAS_MANUAL.md)
+- **Mammoth Mind User Guide:** [conversational and agent workspace](docs/public/mammoth_mind_user_guide.md)
+- **Mammoth Paths SDK Guide:** [programmatic platform access](docs/public/mammoth_paths_sdk_guide.md)
+- **Documentation Directory:** [technical, operational, public, and agent-working documentation](docs/README.md)
+
+Engineering roadmaps and agent-working documents remain in the repository
+because they are part of the project's active development workflow.
+
+## Still Learning
+
+MammothOS started because I was curious about what AI could become as a learning
+tool.
+
+I didn't expect that curiosity to lead me this deeply into software development,
+AI systems, agents, testing, infrastructure, safety, evaluation, and
+architecture. I mostly kept following the next question that seemed worth
+answering.
+
+There is still a great deal I don't know, and that's part of what keeps the
+project interesting.
+
+MammothOS isn't a monument to having figured everything out.
+
+**It's a record of continuing to learn, build, test, adapt, and improve.**
+
+And I'm looking forward to seeing where the next question leads.
