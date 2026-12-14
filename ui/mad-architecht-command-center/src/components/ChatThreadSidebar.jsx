@@ -21,16 +21,19 @@ const ChatThreadSidebar = forwardRef(function ChatThreadSidebar({ activeThreadId
     reload: loadThreads,
   }))
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [editingId, setEditingId] = useState(null)
   const [editTitle, setEditTitle] = useState('')
   const editRef = useRef(null)
 
   const loadThreads = async () => {
+    setLoading(true)
+    setLoadError('')
     try {
       const data = await api('/mammoth/chat/threads')
       setThreads(Array.isArray(data?.threads) ? data.threads : [])
-    } catch {
-      setThreads([])
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Saved chats are temporarily unavailable.')
     } finally {
       setLoading(false)
     }
@@ -81,7 +84,7 @@ const ChatThreadSidebar = forwardRef(function ChatThreadSidebar({ activeThreadId
         )}
         {!loading && threads.length === 0 && (
           <p style={{ fontSize: '0.76rem', color: 'var(--txt-mut)', padding: '12px 8px', margin: 0, lineHeight: 1.6 }}>
-            No chats yet. Hit New to start your first conversation.
+            {loadError || 'No chats yet. Hit New to start your first conversation.'}
           </p>
         )}
         {threads.map((thread) => {

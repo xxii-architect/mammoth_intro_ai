@@ -725,6 +725,7 @@ export default function ChatPage({ setPage }) {
         if (Array.isArray(stored) && stored.length > 0) {
           setHistory(stored)
         }
+        setError('Saved chat history is temporarily unavailable. Existing messages were kept in this browser; retry after the API is healthy.')
       })
     refreshOps()
     return () => { active = false; historyLoadRef.current += 1 }
@@ -1316,7 +1317,6 @@ export default function ChatPage({ setPage }) {
     if (!threadId) return
     const loadId = ++historyLoadRef.current
     setActiveThreadId(threadId)
-    setHistory([])
     setError('')
     setThoughtSteps([])
     setMeta(null)
@@ -1329,7 +1329,9 @@ export default function ChatPage({ setPage }) {
       setHistory(restored)
       const lastAssistant = [...msgs].reverse().find(e => e.role === 'assistant')
       if (lastAssistant?.thought_steps) setThoughtSteps(lastAssistant.thought_steps)
-    } catch { /* no-op */ }
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Saved chat history is temporarily unavailable.')
+    }
   }
 
   const clearLocalView = async () => {
