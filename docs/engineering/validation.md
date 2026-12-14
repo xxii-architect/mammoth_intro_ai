@@ -1,0 +1,46 @@
+# SDK and frontend validation
+
+These are engineering checks, not a substitute for reviewing changes or
+accepting a release. Run commands from the repository root.
+
+## Python Paths quality gate
+
+The `paths-sdk-quality` CI job checks the stdlib-only Python Paths package with
+pinned Ruff and mypy. Its configuration and behavior probes are:
+
+```powershell
+python -m pip install -r scripts\quality\requirements.txt pytest
+python -m ruff check --config scripts\quality\paths-ruff.toml src\mammoth_os\paths
+python -m mypy --config-file scripts\quality\paths-mypy.ini
+$env:MAMMOTH_REQUIRE_QUALITY_TESTS = '1'
+python -m pytest tests\test_paths_quality_gate.py --noconftest -q
+```
+
+These checks do not replace behavioral tests, JavaScript public type checks or
+browser coverage. Python and JavaScript clients share the `mammoth.paths.v1`
+contract; their response-container, SSE and saved-run guards are described in
+the [Paths SDK guide](../public/mammoth_paths_sdk_guide.md).
+
+## Workspace browser gate
+
+The UI CI workflow runs a separate `ui-interactions` job against a
+fixture-configured Vite server and local Monaco assets. It covers the ATLAS,
+artifact, upload and workspace-reliability suites, and rejects focused,
+missing, skipped, expected-failing, retried or failed tests.
+
+```powershell
+node --test tests\workspace-browser-reporter.test.cjs
+npx --no-install playwright test --config tests\workspace-ci.playwright.config.js
+```
+
+With dependencies already installed, install the Playwright Chromium browser
+if needed. Leave `ATLAS_UI_URL` unset: this gate refuses an external server.
+`MAMMOTH_BROWSER_REPORT_DIR` selects a report directory; otherwise reports use
+a process-specific temporary directory. Review traces, screenshots and network
+details before sharing. Fixture-backed Chromium tests do not prove production
+authentication, proxy behavior, paid-provider behavior or other browsers.
+GitHub branch protection must separately require the check.
+
+For approval-bound, offline owner validation and host-specific container
+acceptance, including image setup and its limitations, see
+[ATLAS manual: owner validation](../../ATLAS_MANUAL.md#owner-isolated-validation-and-coding-measurements).

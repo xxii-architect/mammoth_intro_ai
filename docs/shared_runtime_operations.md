@@ -1,5 +1,79 @@
 # Shared runtime operations
 
+This guide covers shared storage, migration, admission controls and operational
+deployment. For the owner coding-validation pilot and its evidence limits, see
+the [ATLAS manual](../ATLAS_MANUAL.md#owner-isolated-validation-and-coding-measurements).
+Agent-run and repository boundaries are summarized in the
+[agent runtime reference](engineering/agent_runtime.md).
+
+## Local startup
+
+From the repository root on Windows, `.\start-mammothos.bat` starts the
+backend and UI. To start them separately after installing dependencies:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+uvicorn api_server:app --host 127.0.0.1 --port 8000 --reload
+```
+
+In another terminal:
+
+```powershell
+Set-Location ui\mad-architecht-command-center
+npm run dev
+```
+
+The UI normally runs at `http://localhost:5173`. If port 8000 is occupied,
+identify the listener and check its owner before stopping anything; the
+environment may be shared. The local development-server health check uses
+`MAMMOTH_DEV_SERVER_PORT` (default 5173), is a warning rather than a runtime
+gate, and is not reported in production.
+
+## Deployment and release gates
+
+The [DigitalOcean workflow](../.github/workflows/deploy-digitalocean.yml) runs
+guardrail tests before its deployment job on pushes to `main` and on manual
+dispatch. A push-triggered deploy is skipped if required secrets are absent;
+manual dispatch instead fails. A successful test job alone does not establish
+that deployment occurred. The separate
+[release guardrails workflow](../.github/workflows/release-guardrails.yml) runs
+on pull requests, pushes to `main`, and manual dispatch. Required branch checks
+are configured separately in GitHub; inspect current rules rather than assuming
+workflow existence makes a check mandatory.
+
+The production environment requires `DO_HOST`, `DO_USER`, `DO_APP_PATH`,
+`DO_DEPLOY_COMMAND`, and either `DO_SSH_PRIVATE_KEY_B64` or
+`DO_SSH_PRIVATE_KEY`. Optional settings include `DO_PORT`, `DO_BRANCH`, and
+`DO_KNOWN_HOSTS`. Prefer a verified `DO_KNOWN_HOSTS`: without it the workflow
+uses `ssh-keyscan`, which alone does not authenticate the host. Keep private
+keys in the deployment secret store, never in the repository.
+
+On the configured server, use systemd to restart and inspect the backend:
+
+```bash
+sudo systemctl restart mammothos
+sudo systemctl status mammothos
+sudo journalctl -u mammothos -n 50
+```
+
+The deployment script is [scripts/deploy-droplet.sh](../scripts/deploy-droplet.sh).
+It validates public Supabase configuration before publishing, installs readers
+in the backend environment, and validates its targeted nginx changes. Hashed
+assets are published before the HTML entry point; retain prior chunks for tabs
+already open. Review disk usage separately rather than purging old chunks during
+deployment. Set `MAMMOTH_PYTHON` or `MAMMOTH_NGINX_SITE` when discovery is
+ambiguous. For upload limits, storage cutovers and rollback, review the sections
+below before changing production.
+
+## Backend layout and audit
+
+`api_server.py` remains the public FastAPI entrypoint. Route fragments in
+[`server_routes/`](../server_routes/) execute in its namespace; they are not
+standalone router modules. Keep shared helpers in the entrypoint or a real
+`mammoth_os` module, and preserve existing imports and monkeypatching.
+Operators can inspect `GET /api/audit` or use `GET /api/audit/export` and
+Diagnostics > **Export CSV**, subject to backend access checks.
+
 ## What this release changes
 
 Generic JSON collections (notes, tasks, approvals, activity, audit, feedback,
