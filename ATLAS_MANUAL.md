@@ -4,6 +4,15 @@
 > Run this from the repo root. **Your `.env` file is now loaded automatically** —
 > no more setting env vars by hand in every terminal.
 
+For the focused learning workspace, recovery, privacy and curriculum operations,
+start with [Focused ATLAS workspace](#focused-atlas-workspace) and
+[Learning export, privacy and spending](#learning-export-privacy-and-spending).
+The active [workspace roadmap](ATLAS_WORKSPACE_ROADMAP.md) tracks remaining
+work. Shared storage/deployment procedures live in
+[runtime operations](docs/shared_runtime_operations.md), and the
+[Command Center guide](ui/mad-architecht-command-center/README.md) covers
+frontend setup.
+
 ## Production-readiness snapshot
 
 ### Durable runs, health and runtime token controls

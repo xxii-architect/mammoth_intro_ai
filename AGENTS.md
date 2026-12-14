@@ -2,6 +2,10 @@
 
 Use this file when wiring or extending MammothOS agents.
 
+For operational agent contracts, see [agent runtime](docs/engineering/agent_runtime.md).
+SDK and browser quality gates are in [engineering validation](docs/engineering/validation.md).
+The [documentation directory](docs/README.md) lists the other guides and roadmaps.
+
 For platform reliability work, read [PLATFORM_UPGRADE_ROADMAP.md](PLATFORM_UPGRADE_ROADMAP.md)
 first. Verify each finding against current code, preserve access boundaries,
 and check off an item only after its acceptance criteria pass.
