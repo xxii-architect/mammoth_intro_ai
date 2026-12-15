@@ -21,6 +21,7 @@ function ExecutionPanel({ repo = '' }) {
   const [refresh, setRefresh] = useState(0)
   useEffect(() => {
     let alive = true
+    setError('')
     authorizedFetch(`/owner-executions/capabilities?repo=${encodeURIComponent(repo)}`)
       .then(response => {
         if ([401, 403].includes(response.status)) { if (alive) setDenied(true); return null }
@@ -30,6 +31,14 @@ function ExecutionPanel({ repo = '' }) {
       .catch(cause => { if (alive) setError(cause.message) })
     return () => { alive = false }
   }, [repo, refresh])
+  useEffect(() => {
+    const profiles = capabilities?.profiles || []
+    const available = capabilities?.isolation?.profiles || {}
+    if (available[profile] !== true) {
+      const firstAvailable = profiles.find(value => available[value] === true)
+      if (firstAvailable) setProfile(firstAvailable)
+    }
+  }, [capabilities, profile])
   const act = async operation => {
     setBusy(true)
     setError('')
