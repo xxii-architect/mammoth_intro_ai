@@ -1,9 +1,13 @@
-"""Unwired revision-bound learner draft transactions; never submit or assess work."""
+"""Unwired revision-bound learner drafts and workspace account transitions."""
 
 import json
 import re
+import uuid
+from copy import deepcopy
 
 from .learning_workspace import (
+    ACCOUNT_SESSION_FIELDS,
+    LEARNER_CACHE_FIELDS,
     WorkspaceStorageError,
     validate_workspace_record,
     validate_workspace_values,
@@ -14,8 +18,23 @@ from .postgres_learner_bundle import PostgresLearnerBundle, _validate_bundle
 from .shared_state import StateConflict, StateUnavailable
 
 
+def _valid_account_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", value) is not None
+
+
+def _active_account(state):
+    active = state.get("active_account_id")
+    if active is None:
+        active = state.get("current_account_id")
+    if active is None:
+        active = "default"
+    if not _valid_account_id(active):
+        raise StateUnavailable("Saved learner account identity is invalid; no change was confirmed.")
+    return active
+
+
 class PostgresLearnerTransactions:
-    """Active-account draft operations only, not a runtime storage backend."""
+    """Scoped draft and account operations, not a runtime storage backend."""
 
     def __init__(self, dsn, namespace, user_id):
         self._store = PostgresLearnerBundle(dsn, namespace, user_id)
@@ -24,7 +43,7 @@ class PostgresLearnerTransactions:
     def _transaction(self):
         return self._store._transaction()
 
-    def _locked_snapshot(self, connection, account, revision=None):
+    def _locked_owner_snapshot(self, connection, revision=None):
         if revision is not None and (type(revision) is not int or revision < 1):
             raise ValueError("A positive learner bundle revision is required.")
         row = connection.execute(
@@ -38,14 +57,121 @@ class PostgresLearnerTransactions:
         try:
             _validate_bundle(bundle)
         except ValueError as exc:
-            raise StateUnavailable("Saved learner data is invalid; no draft was changed.") from exc
-        state = bundle["state"]
-        active = state.get("active_account_id") or state.get("current_account_id") or "default"
-        if not isinstance(active, str) or re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", active) is None:
-            raise StateUnavailable("Saved learner account identity is invalid; no draft was changed.")
+            raise StateUnavailable("Saved learner data is invalid; no change was confirmed.") from exc
+        return bundle, row[3]
+
+    def _locked_snapshot(self, connection, account, revision=None):
+        bundle, revision = self._locked_owner_snapshot(connection, revision)
+        active = _active_account(bundle["state"])
         if not isinstance(account, str) or active != account:
             raise StateConflict("The active learner account changed; reload before retrying.")
-        return bundle, row[3]
+        return bundle, revision
+
+    def _account_collections(self, state, account):
+        accounts, sessions = state.get("accounts"), state.get("account_sessions")
+        if (not isinstance(accounts, dict) or not isinstance(sessions, dict)
+                or any(not _valid_account_id(key) for key in (*accounts, *sessions))
+                or any(not isinstance(value, dict) for value in (*accounts.values(), *sessions.values()))
+                or account not in accounts):
+            raise StateUnavailable("Saved account collections are invalid; no change was confirmed.")
+        for value in accounts.values():
+            profile = value.get("profile")
+            if (not isinstance(profile, dict)
+                    or any(key in profile and not isinstance(profile[key], str)
+                           for key in ("display_name", "email", "organization"))
+                    or not isinstance(value.get("tier"), str)
+                    or value["tier"] not in {"explorer", "pro", "enterprise"}
+                    or type(value.get("developer_access")) is not bool
+                    or any(value.get(key) is not None and not isinstance(value[key], str)
+                           for key in ("profile_updated_at", "tier_updated_at", "developer_access_updated_at"))):
+                raise StateUnavailable("Saved account profile is invalid; no change was confirmed.")
+        return accounts, sessions
+
+    def read_active_account(self):
+        """Return only the current workspace account ID and owner revision."""
+        with self._transaction() as connection:
+            bundle, revision = self._locked_owner_snapshot(connection)
+            account = _active_account(bundle["state"])
+            self._account_collections(bundle["state"], account)
+            return account, revision
+
+    def _locked_account_state(self, connection, account, revision):
+        if type(revision) is not int or revision < 1:
+            raise ValueError("A positive learner bundle revision is required.")
+        bundle, _ = self._locked_snapshot(connection, account, revision)
+        return bundle["state"]
+
+    def _save_account_state_locked(self, connection, state, revision):
+        row = connection.execute(
+            "UPDATE public.mammoth_learner_bundles SET state=%s::jsonb,revision=revision+1 "
+            "WHERE namespace=%s AND user_id=%s AND revision=%s RETURNING revision",
+            (json.dumps(state, ensure_ascii=True, allow_nan=False),
+             self.namespace, self.user_id, revision),
+        ).fetchone()
+        if row is None:
+            raise StateConflict("Saved learner data changed; no account change was confirmed.")
+        return row[0]
+
+    def _switch_account_state(self, state, account, target, *, preserve_departing=True):
+        accounts, sessions = self._account_collections(state, account)
+        if target not in accounts:
+            raise StateConflict("The requested account is unavailable; reload before switching.")
+        if target == account:
+            return False
+        fields = (*ACCOUNT_SESSION_FIELDS, "lesson_telemetry", "curriculum_library")
+        if preserve_departing:
+            previous = sessions.setdefault(account, {})
+            for key in fields:
+                if key in state:
+                    previous[key] = deepcopy(state[key])
+        for key in fields:
+            state.pop(key, None)
+        for key, value in sessions.get(target, {}).items():
+            if key in fields and key not in LEARNER_CACHE_FIELDS:
+                state[key] = deepcopy(value)
+        destination = accounts[target]
+        state["active_account_id"] = target
+        state["user_id"] = f"workspace:{target}"
+        state["account_profile"] = deepcopy(destination["profile"])
+        state["tier"] = destination["tier"]
+        state["developer_access"] = destination["developer_access"]
+        for field in ("profile_updated_at", "tier_updated_at", "developer_access_updated_at"):
+            name = "account_profile_updated_at" if field == "profile_updated_at" else field
+            state[name] = destination.get(field)
+        state["learning_account_epoch"] = uuid.uuid4().hex
+        return True
+
+    def switch_account(self, *, revision, account, target):
+        if not _valid_account_id(target):
+            raise ValueError("A canonical target account ID is required.")
+        with self._transaction() as connection:
+            state = self._locked_account_state(connection, account, revision)
+            if not self._switch_account_state(state, account, target):
+                return revision
+            state["account_collections_epoch"] = uuid.uuid4().hex
+            return self._save_account_state_locked(connection, state, revision)
+
+    def delete_account(self, *, revision, account, target, deleted_at):
+        """Remove account metadata/session only; retain private drafts, models and fences."""
+        if not _valid_account_id(target):
+            raise ValueError("A canonical target account ID is required.")
+        if not isinstance(deleted_at, str) or not deleted_at:
+            raise ValueError("A deletion timestamp is required.")
+        with self._transaction() as connection:
+            state = self._locked_account_state(connection, account, revision)
+            accounts, sessions = self._account_collections(state, account)
+            if target not in accounts:
+                raise StateConflict("The requested account is unavailable; reload before deleting.")
+            if len(accounts) <= 1:
+                raise StateConflict("At least one workspace account must remain.")
+            if target == account:
+                replacement = min(key for key in accounts if key != target)
+                self._switch_account_state(state, account, replacement, preserve_departing=False)
+            del accounts[target]
+            sessions.pop(target, None)
+            state["updated_at"] = deleted_at
+            state["account_collections_epoch"] = uuid.uuid4().hex
+            return self._save_account_state_locked(connection, state, revision)
 
     def _active_workspace_state(self, bundle, account):
         state = bundle["state"]

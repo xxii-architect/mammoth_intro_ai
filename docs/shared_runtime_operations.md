@@ -661,9 +661,37 @@ The shared workspace helper separates persisted content identity from an
 optional `learning_account_epoch` request fence. Existing no-epoch identities
 stay compatible. Participating account writers must advance that epoch on
 every switch; after returning, saved content survives but old request tokens
-do not. This does not wire account switching, deletion, approvals or operation
-cancellation to PostgreSQL, and it does not add epoch advancement to the live
-account routes. No runtime backend selector or production schema is changed.
+do not. The unwired facade's `switch_account` now advances that root-owned
+epoch on every actual transition. Switching to the already-active account is
+a revision-checked no-op. Known session fields are saved/restored; root fields
+take precedence and absent root fields retain the saved session fallback.
+Unknown session extensions are retained but never promoted into root state.
+The facade additionally scopes lesson telemetry and curriculum-library state
+to the account, and clears cached learner model/context/profile/storage fields
+instead of trusting caches from the destination session.
+
+`read_active_account` returns only the account ID and owner revision.
+`switch_account` and `delete_account` require the exact owner-bundle revision
+and current account under the same row lock as draft writes. They write only
+the state column and bundle revision. Account collections, canonical IDs and
+saved profile metadata must be valid; corrupt data is not normalized or reset.
+Account transitions/removals also advance `account_collections_epoch`.
+
+`delete_account` removes the target account metadata and saved session, never
+the last account. Removing the active account selects the lexically first
+remaining account, without resaving the removed session, and advances the
+account request epoch. Removing an inactive account leaves the current session
+and request epoch unchanged. **This is account removal, not private-data
+erasure**: drafts, models, existing erasure fences and external stores remain
+intact. There is no account-creation/reuse method or erasure receipt.
+
+These methods remain experimental and unwired. They neither cancel in-flight
+learning operations nor bind approvals/results to operation fences; that
+coordination is still required before activation. They do not add epoch
+advancement to the live account routes. Existing API session/cache field lists
+are shared without changing the live lists or routing behavior. Workspace
+profile/tier flags are not tenant membership or permission to access the host.
+No runtime backend selector, production schema or deployment is changed.
 
 ## Replica boundary and verification
 
