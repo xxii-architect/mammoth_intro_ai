@@ -685,13 +685,62 @@ and request epoch unchanged. **This is account removal, not private-data
 erasure**: drafts, models, existing erasure fences and external stores remain
 intact. There is no account-creation/reuse method or erasure receipt.
 
-These methods remain experimental and unwired. They neither cancel in-flight
-learning operations nor bind approvals/results to operation fences; that
-coordination is still required before activation. They do not add epoch
-advancement to the live account routes. Existing API session/cache field lists
-are shared without changing the live lists or routing behavior. Workspace
-profile/tier flags are not tenant membership or permission to access the host.
-No runtime backend selector, production schema or deployment is changed.
+These methods remain experimental and unwired. Existing API session/cache
+field lists are shared without changing the live lists or routing behavior.
+Workspace profile/tier flags are not tenant membership or permission to access
+the host. No epoch advancement is added to the live account routes.
+
+### Experimental coordinated learning operations (unwired)
+
+The separate `.mammoth/supabase_learner_operation_fences.sql` requires both the
+learning-controls and learner-bundle schemas. Only disposable tests apply it;
+this is not a production migration instruction. Fences are private, immutable
+to the service role, and tied to the exact owner/namespace bundle and operation.
+They are removed with the corresponding operation during existing finished-
+operation retention; unfinished operations are not pruned.
+
+`begin_operation` checks the active account and exact owner revision under the
+bundle row lock, then uses the existing PostgreSQL daily request admission
+within that same transaction. The count, operation receipt and fence either
+all commit or all roll back. Admission does not advance the bundle revision.
+Legacy controls and this facade share the same UTC request ceiling; these
+counts are not token/dollar billing. A successful admission is not refunded
+by later cancellation.
+
+The fence captures the account, account-collection, saved-learning erasure,
+adaptation-erasure and reset epochs. Pending adaptation erasure blocks new
+admissions and session publication; malformed erasure records fail explicitly.
+The API and facade reuse the same pure erasure-record validator.
+
+`read_learning_session` returns only allowlisted lesson/session fields, never
+account metadata or cached adaptation. `update_learning_session` requires a
+running, unfinished, same-account operation, the unchanged fence and current
+owner revision. It locks the operation row before publishing, so a preceding
+cancellation or completion prevents the write. Allowed JSON changes/removals
+are mirrored into root and active-session state; only the state column and
+bundle revision change. Models, drafts, mastery, accounts, profile/cache fields,
+approvals and fence epochs cannot be supplied through this method. This is a
+trusted backend primitive: callers must still validate authored lesson content,
+apply existing comprehension/mastery gates and enforce request access.
+
+Actual account switches and removals now request cancellation for the departing
+or removed account in the same transaction as the state change. A same-account
+switch cancels nothing. Unrelated owners/accounts are not cancelled, although
+an account-collection change invalidates earlier collection-bound results.
+Cancellation is cooperative: it cannot undo an already-committed result or
+stop an external provider mid-call.
+
+PostgreSQL controls now participate in the bundle namespace migration lock.
+This only coordinates participating database callers, not existing local files,
+external sources or nonparticipating writers. No automatic replay, idempotent
+client retry, provider execution or crash recovery is added; inspect uncertain
+operations rather than blindly admitting them again. Legacy `controls.begin`
+does not create a learner fence and cannot authorize facade session writes.
+
+Runtime route integration, fenced model/adaptation writes, approval binding,
+full erasure/reset transactions, reviewed fence/control backup and rollback,
+and hosted acceptance remain separate gates. No runtime backend selector,
+production schema or deployment is changed.
 
 ## Replica boundary and verification
 

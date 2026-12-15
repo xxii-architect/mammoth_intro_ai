@@ -73,7 +73,9 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from mammoth_os.learner_model import build_learner_context, build_lesson_plan, learner_storage_scope, load_learner_model, save_learner_model, set_onboarding_profile, update_learner_model
 from mammoth_os.learning_workspace import ACCOUNT_SESSION_FIELDS as _ACCOUNT_SESSION_KEYS
+from mammoth_os.learning_workspace import ERASABLE_LEARNING_FIELDS as _ERASABLE_LEARNING_FIELDS
 from mammoth_os.learning_workspace import LEARNER_CACHE_FIELDS as _LEARNER_CACHE_FIELDS
+from mammoth_os.learning_workspace import WorkspaceStorageError, validate_learner_erasure_records
 from mammoth_os.runtime_contracts import build_observability_run, build_runtime_notice, new_trace_id
 from mammoth_os.rag_retrieval import get_retriever
 from mammoth_os import tutor_delivery
@@ -4427,15 +4429,6 @@ def _learning_control_action(action, *args):
         raise HTTPException(status_code=503, detail="Learning controls could not be read or changed. Retry explicitly.") from exc
 
 
-_ERASABLE_LEARNING_FIELDS = (
-    "topic", "curriculum_topic", "module_id", "active_module",
-    "curriculum_id", "curriculum", "curriculum_origin", "lesson_id",
-    "current_lesson", "current_exercise", "lesson_plan", "last_submission",
-    "chat_history", "assistant_chat_history", "lesson_history", "study_aids",
-    "learner_profile", "resume_packet", "regenerated_exercise",
-)
-
-
 def _learning_erasure_preview(state):
     import hashlib
 
@@ -4707,17 +4700,11 @@ def _learner_storage_path(user_id: str) -> str:
 
 
 def _learner_erasure_records(state: Dict[str, Any]) -> Dict[str, Any]:
-    records = state.get("learner_erasure", {})
-    if not isinstance(records, dict) or any(
-        not isinstance(key, str) or not isinstance(value, dict)
-        or set(value) != {"epoch", "status"}
-        or not isinstance(value["epoch"], str) or not re.fullmatch(r"[a-f0-9]{32}", value["epoch"])
-        or value["status"] not in ("pending", "complete")
-        for key, value in records.items()
-    ):
+    try:
+        return validate_learner_erasure_records(state)
+    except WorkspaceStorageError as exc:
         logger.error("Invalid private adaptation erasure state")
-        raise HTTPException(status_code=503, detail="Private adaptation deletion state is invalid. No write or deletion was confirmed.")
-    return records
+        raise HTTPException(status_code=503, detail="Private adaptation deletion state is invalid. No write or deletion was confirmed.") from exc
 
 
 def _check_learner_write_state(state: Dict[str, Any], latest: Dict[str, Any]) -> None:

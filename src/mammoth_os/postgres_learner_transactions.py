@@ -7,15 +7,38 @@ from copy import deepcopy
 
 from .learning_workspace import (
     ACCOUNT_SESSION_FIELDS,
+    ERASABLE_LEARNING_FIELDS,
     LEARNER_CACHE_FIELDS,
     WorkspaceStorageError,
+    validate_learner_erasure_records,
     validate_workspace_record,
     validate_workspace_values,
     workspace_content_key,
     workspace_snapshot,
 )
 from .postgres_learner_bundle import PostgresLearnerBundle, _validate_bundle
+from .postgres_learning_controls import PostgresLearningControls
 from .shared_state import StateConflict, StateUnavailable
+
+_LEARNING_SESSION_FIELDS = frozenset(ERASABLE_LEARNING_FIELDS) - {"learner_profile"} | {
+    "lesson_telemetry", "status",
+}
+
+
+def _operation_fence(state, account):
+    try:
+        erasure = validate_learner_erasure_records(state).get(account)
+    except WorkspaceStorageError as exc:
+        raise StateUnavailable("Saved learner erasure fences are invalid; no operation change was confirmed.") from exc
+    if erasure and erasure["status"] == "pending":
+        raise StateConflict("Private adaptation deletion is pending; no learning operation change was confirmed.")
+    return {
+        "account_epoch": state.get("learning_account_epoch"),
+        "account_collections_epoch": state.get("account_collections_epoch"),
+        "learning_erasure_epoch": state.get("learning_erasure_epoch"),
+        "adaptation_erasure": erasure,
+        "reset_epoch": state.get("learning_reset_epoch"),
+    }
 
 
 def _valid_account_id(value):
@@ -148,6 +171,7 @@ class PostgresLearnerTransactions:
             state = self._locked_account_state(connection, account, revision)
             if not self._switch_account_state(state, account, target):
                 return revision
+            self._cancel_account(connection, account)
             state["account_collections_epoch"] = uuid.uuid4().hex
             return self._save_account_state_locked(connection, state, revision)
 
@@ -167,11 +191,88 @@ class PostgresLearnerTransactions:
             if target == account:
                 replacement = min(key for key in accounts if key != target)
                 self._switch_account_state(state, account, replacement, preserve_departing=False)
+            self._cancel_account(connection, target)
             del accounts[target]
             sessions.pop(target, None)
             state["updated_at"] = deleted_at
             state["account_collections_epoch"] = uuid.uuid4().hex
             return self._save_account_state_locked(connection, state, revision)
+
+    def _cancel_account(self, connection, account):
+        connection.execute(
+            "UPDATE public.mammoth_learning_operations SET status='cancellation_requested' "
+            "WHERE namespace=%s AND user_id=%s AND account_id=%s AND status='running'",
+            (self.namespace, self.user_id, account),
+        )
+
+    def begin_operation(self, *, revision, account, route):
+        if not isinstance(route, str) or not route:
+            raise ValueError("A learning operation route is required.")
+        with self._transaction() as connection:
+            state = self._locked_account_state(connection, account, revision)
+            self._session_fields(state, account)
+            fence = _operation_fence(state, account)
+            controls = PostgresLearningControls(self.dsn, self.namespace, self.user_id)
+            identity = controls._begin_in_transaction(connection, route, account)
+            connection.execute(
+                "INSERT INTO public.mammoth_learner_operation_fences(namespace,user_id,operation_id,fence) "
+                "VALUES(%s,%s,%s,%s::jsonb)",
+                (self.namespace, self.user_id, identity, json.dumps(fence, ensure_ascii=True, allow_nan=False)),
+            )
+            return identity
+
+    def _require_live_operation(self, connection, state, account, operation_id):
+        if not isinstance(operation_id, str) or not operation_id:
+            raise ValueError("A tracked learner operation is required.")
+        fence = _operation_fence(state, account)
+        operation = connection.execute(
+            "SELECT o.status,o.account_id,o.finished_at,f.fence FROM public.mammoth_learning_operations o "
+            "LEFT JOIN public.mammoth_learner_operation_fences f "
+            "ON f.namespace=o.namespace AND f.user_id=o.user_id AND f.operation_id=o.id "
+            "WHERE o.namespace=%s AND o.user_id=%s AND o.id=%s FOR UPDATE OF o",
+            (self.namespace, self.user_id, operation_id),
+        ).fetchone()
+        if (operation is None or operation[0] != "running" or operation[1] != account
+                or operation[2] is not None or operation[3] != fence):
+            raise StateConflict("The learner operation is missing, cancelled, finished, stale or belongs to another account.")
+
+    def _session_fields(self, state, account):
+        sessions = state.get("account_sessions", {})
+        if (not isinstance(sessions, dict)
+                or any(not _valid_account_id(key) or not isinstance(value, dict) for key, value in sessions.items())):
+            raise StateUnavailable("Saved account sessions are invalid; no learning state change was confirmed.")
+        session = sessions.get(account, {})
+        return {key: state.get(key, session.get(key))
+                for key in _LEARNING_SESSION_FIELDS if key in state or key in session}
+
+    def read_learning_session(self, *, account, revision=None):
+        with self._transaction() as connection:
+            bundle, revision = self._locked_snapshot(connection, account, revision)
+            return self._session_fields(bundle["state"], account), revision
+
+    def update_learning_session(self, *, revision, account, operation_id, changes, remove=()):
+        if (not isinstance(changes, dict) or not isinstance(remove, (list, tuple))
+                or any(not isinstance(key, str) for key in changes)
+                or any(not isinstance(key, str) for key in remove)
+                or len(set(remove)) != len(remove)
+                or not set(changes).issubset(_LEARNING_SESSION_FIELDS)
+                or not set(remove).issubset(_LEARNING_SESSION_FIELDS)
+                or set(changes).intersection(remove) or not changes and not remove):
+            raise ValueError("Only supported, non-overlapping learning session fields may be changed.")
+        changes = json.loads(_validate_bundle({"state": changes, "drafts": {}, "models": {}}))["state"]
+        with self._transaction() as connection:
+            state = self._locked_account_state(connection, account, revision)
+            self._session_fields(state, account)
+            self._require_live_operation(connection, state, account, operation_id)
+            session = state.setdefault("account_sessions", {}).setdefault(account, {})
+            for key in remove:
+                state.pop(key, None)
+                session.pop(key, None)
+            for key, value in changes.items():
+                state[key] = value
+                session[key] = value
+            new_revision = self._save_account_state_locked(connection, state, revision)
+            return self._session_fields(state, account), new_revision
 
     def _active_workspace_state(self, bundle, account):
         state = bundle["state"]
