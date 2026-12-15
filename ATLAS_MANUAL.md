@@ -199,6 +199,17 @@ exercise-generation call or empty exercise result leaves the previous session
 and its lesson telemetry intact. This is in-memory session recovery, not a
 database transaction or proof of factual accuracy.
 
+Curriculum outlines and lesson authors inspect provider completion metadata when
+available. A truncated outline stays a draft rather than starting lesson
+authoring. A truncated lesson can use the existing single correction attempt;
+provider refusals and provider errors do not trigger extra authoring retries.
+Output ceilings remain 2,600 tokens for the outline and 3,200 per lesson attempt.
+Threaded authoring preserves request and usage-ledger context, with each provider
+attempt metered through the shared completion path. Text-only adapters remain
+supported but cannot supply a provider stop reason. Ollama receives JSON mode
+for JSON-object requests through both its chat and fallback generate endpoints.
+These are structural/runtime checks, not factual verification of course content.
+
 Reading size, spacing and focused mode stay selected when navigating away and
 back in the same signed-in tab; they are not server-saved preferences and refresh
 resets them. Changing signed-in accounts clears these settings. Larger text also
@@ -1341,6 +1352,10 @@ this is not an additional browser sandbox or a hostile-code VM. Browser-only
 limits are 1024 MB memory, 256 MB each for work/tmp storage, a 64 MB per-file limit
 for Chromium shared-memory files, 256 PIDs and 600 seconds per phase. Existing
 profiles retain their limits. No extra container privileges are granted.
+The run-loop validation tool allows both baseline and candidate phases plus
+300 seconds for probes and cleanup. Its outer deadline is twice the largest
+configured phase limit (at least 600 seconds) plus that overhead; this does not
+raise individual container limits or remove cancellation or approval checks.
 
 UI JSX/TSX/CSS changes conservatively require an `acceptance` object containing
 nonempty `expected_behavior` and `regression_tests` arrays, plus an edit to a
@@ -1382,6 +1397,10 @@ files; connected clones have a separate Sync action. A new run can refresh
 owner status through its tool without a manual panel refresh. Frozen proposals
 keep their original base; changed HEAD requires fresh preparation and approval.
 Applied owner branches do not move the selected checkout.
+The panel selects an available profile if its current selection becomes
+unavailable, but never prepares or approves a proposal automatically. Unavailable
+profiles include a reason. An explicit successful readiness refresh clears the
+previous read error; unavailable profiles remain blocked.
 For managed validated/applied goals, the runtime queues approvals from fresh
 receipts; model decisions cannot call run/apply with guessed execution identities.
 Failed checks require a corrected candidate against committed source, a new job

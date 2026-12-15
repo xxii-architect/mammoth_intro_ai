@@ -81,6 +81,7 @@ class OllamaAdapter:
 
     async def generate_completion(self, prompt: str, **kwargs) -> Completion:
         timeout = kwargs.pop("timeout", int(os.getenv("OLLAMA_TIMEOUT", "120")))
+        json_output = kwargs.get("decision_json") or kwargs.get("response_format") == {"type": "json_object"}
 
         def _result(body, text):
             return Completion(
@@ -109,7 +110,7 @@ class OllamaAdapter:
             }
             if options:
                 chat_payload["options"] = options
-            if kwargs.get("decision_json"):
+            if json_output:
                 chat_payload["format"] = "json"
 
             chat_data = json.dumps(chat_payload).encode("utf-8")
@@ -134,7 +135,7 @@ class OllamaAdapter:
             }
             if options:
                 generate_payload["options"] = options
-            if kwargs.get("decision_json"):
+            if json_output:
                 generate_payload["format"] = "json"
             generate_data = json.dumps(generate_payload).encode("utf-8")
             generate_req = urllib.request.Request(

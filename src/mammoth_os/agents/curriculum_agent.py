@@ -11,8 +11,10 @@ import urllib.parse
 import urllib.request
 import asyncio
 import concurrent.futures
+from contextvars import copy_context
 from mammoth_os.rag_retrieval import get_retriever
 from mammoth_os.llm_client import get_llm_client
+from mammoth_os.llm_completion import complete
 from .curriculum_validation_v2 import validate_curriculum
 from mammoth_os.tutor_delivery import curriculum_readiness
 from mammoth_os.research_quality import strip_reasoning, trim_to_last_sentence, dedupe_items
@@ -50,7 +52,7 @@ class CurriculumAgent(BaseAgent):
         except RuntimeError:
             return asyncio.run(coro)
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(asyncio.run, coro)
+            future = executor.submit(copy_context().run, asyncio.run, coro)
             return future.result()
 
     def _extract_subject(self, prompt) -> str:
@@ -333,9 +335,13 @@ class CurriculumAgent(BaseAgent):
             "- Return only valid JSON."
         )
         for attempt in range(2):
-            raw = await client.generate(prompt, temperature=0.3, max_tokens=3200, response_format={"type": "json_object"})
+            completion = await complete(client, prompt, temperature=0.3, max_tokens=3200, response_format={"type": "json_object"})
+            if completion.finish_reason in {"refusal", "content_filter"}:
+                raise LessonAuthoringError("provider_refusal", ["The provider declined to complete this lesson."])
             try:
-                authored = self._parse_authored_lesson(raw, lesson, subject=subject, learner_context=learner_context)
+                if completion.finish_reason == "length":
+                    raise LessonAuthoringError("invalid_json", ["The lesson response was truncated before completion."])
+                authored = self._parse_authored_lesson(completion.text, lesson, subject=subject, learner_context=learner_context)
                 if course_sequence:
                     if authored["title"] != lesson["title"]:
                         raise LessonAuthoringError("sequence_mismatch", ["Keep the exact planned lesson title."])
@@ -497,8 +503,12 @@ class CurriculumAgent(BaseAgent):
             "activity-only placeholders. Make the practical lessons apply the specific concepts already taught. "
             "Prerequisites may only reference earlier supplied IDs. Do not generate teaching content or claim factual verification."
         )
-        raw = await client.generate(prompt, temperature=0.3, max_tokens=2600, response_format={"type": "json_object"})
-        clean, trace = strip_reasoning(raw)
+        completion = await complete(client, prompt, temperature=0.3, max_tokens=2600, response_format={"type": "json_object"})
+        if completion.finish_reason in {"refusal", "content_filter"}:
+            raise ValueError("The provider declined to complete the course outline.")
+        if completion.finish_reason == "length":
+            raise ValueError("The course outline response was truncated before completion.")
+        clean, trace = strip_reasoning(completion.text)
         payload = self._extract_json_object(clean)
         planned = payload.get("lessons")
         if not isinstance(planned, list) or len(planned) != len(lessons):

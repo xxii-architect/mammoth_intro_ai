@@ -109,6 +109,27 @@ def test_ollama_completion_reports_usage_and_honors_output_budget(monkeypatch):
     assert payloads[0]["format"] == "json"
 
 
+@pytest.mark.parametrize("chat_missing", [False, True])
+@pytest.mark.parametrize("response_format", [{"type": "json_object"}, None])
+def test_ollama_json_format_reaches_available_endpoint(monkeypatch, chat_missing, response_format):
+    payloads = []
+
+    def fake_urlopen(req, timeout=0):
+        payloads.append(json.loads(req.data))
+        if chat_missing and req.full_url.endswith("/api/chat"):
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", hdrs=None, fp=None)
+        return DummyResponse({"message": {"content": "{}"}, "response": "{}"})
+
+    monkeypatch.setattr(ollama_adapter.urllib.request, "urlopen", fake_urlopen)
+    adapter = OllamaAdapter(config={"model": "qwen2.5:latest"})
+    assert asyncio.run(adapter.generate("Return an object", response_format=response_format)) == "{}"
+    if response_format:
+        assert all(payload["format"] == "json" for payload in payloads)
+    else:
+        assert all("format" not in payload for payload in payloads)
+    assert len(payloads) == (2 if chat_missing else 1)
+
+
 class TransientBrokenProvider(LocalAdapter):
     async def generate(self, prompt: str, **kwargs) -> str:
         raise RuntimeError("network timeout while contacting provider")
