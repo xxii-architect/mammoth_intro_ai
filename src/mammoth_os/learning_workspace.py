@@ -39,25 +39,35 @@ def _workspace_lock(path: Path):
                 fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 
-def workspace_snapshot(state, saved=None):
+def workspace_content_key(state):
     exercise = state.get("current_exercise") or {}
     identity = json.dumps(
         [state.get("active_account_id"), state.get("workspace_epoch"), state.get("lesson_id"), exercise],
         sort_keys=True, ensure_ascii=True,
     )
-    key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def workspace_snapshot(state, saved=None):
+    exercise = state.get("current_exercise") or {}
+    content_key = workspace_content_key(state)
+    epoch = state.get("learning_account_epoch")
+    key = content_key if epoch is None else hashlib.sha256(
+        json.dumps([content_key, epoch], sort_keys=True, ensure_ascii=True).encode("utf-8")
+    ).hexdigest()
     saved = saved or {}
+    same_exercise = saved.get("exercise_key") == content_key
     starter = exercise.get("starter_response") or next(iter((exercise.get("starter_files") or {}).values()), "")
     values = {
         "view": saved.get("values", {}).get("view", "lesson"),
         "lesson_response": starter, "tutor_response": starter, "checklist": {},
         "tutor_message": "", "tutor_mode": "tutor",
     }
-    if saved.get("exercise_key") == key:
+    if same_exercise:
         values.update(saved.get("values") or {})
     return {
         "contract": CONTRACT, "exercise_key": key, "revision": saved.get("revision", 0),
-        "values": values, "saved_at": saved.get("saved_at") if saved.get("exercise_key") == key else None,
+        "values": values, "saved_at": saved.get("saved_at") if same_exercise else None,
     }
 
 
@@ -126,12 +136,14 @@ def _write_workspace(path: Path, record, *, default=None):
 def save_workspace(path: Path, state, body, saved_at):
     values = validate_workspace_values(body.get("values"))
     with _workspace_lock(path):
-        current = workspace_snapshot(state, read_workspace(path))
+        previous = read_workspace(path)
+        current = workspace_snapshot(state, previous)
         if (type(body.get("revision")) is not int or body["revision"] != current["revision"]
                 or body.get("exercise_key") != current["exercise_key"]):
             return None
         record = {
-            "exercise_key": current["exercise_key"], "revision": current["revision"] + 1,
+            **previous,
+            "exercise_key": workspace_content_key(state), "revision": current["revision"] + 1,
             "values": values, "saved_at": saved_at,
         }
         _write_workspace(path, record)
@@ -143,6 +155,6 @@ def clear_workspace(path: Path, state, saved_at):
         previous = read_workspace(path)
         fresh = workspace_snapshot(state)
         _write_workspace(path, {
-            "exercise_key": fresh["exercise_key"], "revision": previous.get("revision", 0) + 1,
+            "exercise_key": workspace_content_key(state), "revision": previous.get("revision", 0) + 1,
             "values": fresh["values"], "saved_at": saved_at,
         })
