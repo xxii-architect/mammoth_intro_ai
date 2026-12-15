@@ -236,6 +236,78 @@ def test_authoring_repairs_schema_once_without_relaxing_content_checks(monkeypat
     assert "generation_warning" not in result
 
 
+@pytest.mark.parametrize("with_fallback", [False, True])
+def test_authoring_bridge_preserves_context_and_meters_truncated_retry(monkeypatch, course, tmp_path, with_fallback):
+    import json
+    from contextvars import ContextVar
+
+    from mammoth_os.llm_client import FallbackAdapter
+    from mammoth_os.llm_completion import Completion
+    from mammoth_os.runtime_ledger import RuntimeLedger, ledger_context
+
+    payload = deepcopy(course["modules"][0]["lessons"][0])
+    request_scope = ContextVar("authoring_request_scope", default="missing")
+    calls = []
+
+    class Client:
+        model = "fixture"
+
+        async def generate(self, prompt, **kwargs):
+            return (await self.generate_completion(prompt, **kwargs)).text
+
+        async def generate_completion(self, prompt, **kwargs):
+            calls.append((request_scope.get(), kwargs["max_tokens"]))
+            return Completion(text=json.dumps(payload),
+                              finish_reason="length" if len(calls) == 1 else "stop",
+                              usage={"total_tokens": 10 if len(calls) == 1 else 20})
+
+    client = FallbackAdapter(Client(), Client()) if with_fallback else Client()
+    monkeypatch.setattr("mammoth_os.agents.curriculum_agent.get_llm_client", lambda: client)
+    ledger = RuntimeLedger(tmp_path / "usage.sqlite3")
+    agent = CurriculumAgent(None)
+
+    async def work():
+        return agent._run_async(agent._author_lesson_with_llm(
+            payload, subject="Python", module_title="Foundations", curriculum_title="Python"))
+
+    token = request_scope.set("request-one")
+    try:
+        with ledger_context(ledger):
+            result = asyncio.run(work())
+    finally:
+        request_scope.reset(token)
+    assert result["status"] == "ready"
+    assert result["authoring_attempts"] == 2
+    assert calls == [("request-one", 3200), ("request-one", 3200)]
+    assert ledger.snapshot()["attempts"] == 2
+    assert ledger.snapshot()["reported_tokens"] == 30
+
+
+@pytest.mark.parametrize("reason", ["refusal", "content_filter"])
+def test_authoring_refusal_is_not_accepted_or_retried(monkeypatch, course, reason):
+    import json
+
+    from mammoth_os.llm_completion import Completion
+
+    payload = deepcopy(course["modules"][0]["lessons"][0])
+    calls = []
+
+    class Client:
+        async def generate(self, prompt, **kwargs):
+            return (await self.generate_completion(prompt, **kwargs)).text
+
+        async def generate_completion(self, prompt, **kwargs):
+            calls.append(prompt)
+            return Completion(text=json.dumps(payload), finish_reason=reason)
+
+    monkeypatch.setattr("mammoth_os.agents.curriculum_agent.get_llm_client", lambda: Client())
+    with pytest.raises(LessonAuthoringError) as failure:
+        asyncio.run(CurriculumAgent(None)._author_lesson_with_llm(
+            payload, subject="Python", module_title="Foundations", curriculum_title="Python"))
+    assert failure.value.code == "provider_refusal"
+    assert len(calls) == 1
+
+
 def test_provider_failure_does_not_trigger_extra_authoring_spend(monkeypatch, course):
     import mammoth_os.agents.curriculum_agent as module
     calls = []
