@@ -127,6 +127,70 @@ def test_generation_failure_returns_honest_draft_without_provider_errors(monkeyp
     assert all(not lesson["content"] for module in result["curriculum"]["modules"] for lesson in module["lessons"])
 
 
+@pytest.mark.parametrize(("failure", "error", "message"), [
+    ("exception", RuntimeError, "exercise unavailable"),
+    ("empty", RuntimeError, "Exercise generation returned no exercises"),
+    ("invalid", TypeError, "mapping"),
+])
+def test_exercise_preparation_failure_preserves_existing_session(monkeypatch, course, failure, error, message):
+    session = session_module.ATLASSession()
+    session.curriculum = {"curriculum_id": "previous"}
+    session._curriculum_id = "previous"
+    session.current_lesson = {"lesson_id": "old-lesson"}
+    session._lesson_id = "old-lesson"
+    session.current_exercise = {"exercise_id": "old-exercise"}
+    session.lesson_telemetry = {"old-lesson": {"attempts": 1}}
+    session._difficulty = "intermediate"
+    session._learner_context = {"goals": ["previous goal"]}
+    previous = deepcopy(session.__dict__)
+    monkeypatch.setattr(CurriculumAgent, "run", lambda self, prompt: {"status": "ok", "curriculum": course})
+
+    def generate(*args, **kwargs):
+        if failure == "exception":
+            raise RuntimeError("exercise unavailable")
+        if failure == "invalid":
+            return [None]
+        return []
+
+    monkeypatch.setattr(session_module, "generate_exercises_for_lesson", generate)
+    with pytest.raises(error, match=message):
+        session.start_lesson("Python")
+    assert session.__dict__ == previous
+
+
+@pytest.mark.parametrize("claimed_ready", [None, True, False])
+def test_generated_draft_cannot_replace_session_or_generate_exercises(monkeypatch, course, claimed_ready):
+    course["modules"][0]["lessons"][0]["content"] = "Thin introduction..."
+    if claimed_ready is not None:
+        course["quality"] = {"ready": claimed_ready}
+    session = session_module.ATLASSession()
+    session.curriculum = {"curriculum_id": "previous"}
+    previous = deepcopy(session.__dict__)
+    monkeypatch.setattr(CurriculumAgent, "run", lambda self, prompt: {"status": "ok", "curriculum": course})
+    monkeypatch.setattr(
+        session_module, "generate_exercises_for_lesson",
+        lambda *args, **kwargs: pytest.fail("A draft must not generate exercises."),
+    )
+    with pytest.raises(RuntimeError, match="Curriculum is a draft"):
+        session.start_lesson("Python")
+    assert session.__dict__ == previous
+
+
+def test_generated_ready_course_activates_lesson_and_exercise_together(monkeypatch, course):
+    exercise = {"exercise_id": "new-exercise", "prompt": "Explain assignment.", "starter_files": {}}
+    monkeypatch.setattr(CurriculumAgent, "run", lambda self, prompt: {"status": "ok", "curriculum": course})
+    monkeypatch.setattr(session_module, "generate_exercises_for_lesson", lambda *args, **kwargs: [exercise])
+    session = session_module.ATLASSession()
+    result = session.start_lesson("Python", difficulty="expert", learner_context={"goals": ["Learn Python"]})
+    assert result["curriculum_id"] == session._curriculum_id == "course-one"
+    assert result["lesson_id"] == session._lesson_id == "lesson-one"
+    assert session.current_lesson == course["modules"][0]["lessons"][0]
+    assert session.current_exercise == exercise
+    assert session._difficulty == "expert"
+    assert session._learner_context == {"goals": ["Learn Python"]}
+    assert "lesson-one" in session.lesson_telemetry
+
+
 def test_authored_lesson_uses_profile_and_strips_reasoning(monkeypatch, course):
     import json
     import mammoth_os.agents.curriculum_agent as module
@@ -234,6 +298,78 @@ def test_authoring_repairs_schema_once_without_relaxing_content_checks(monkeypat
     assert result["authoring_attempts"] == 2
     assert result["status"] == "ready"
     assert "generation_warning" not in result
+
+
+@pytest.mark.parametrize("with_fallback", [False, True])
+def test_authoring_bridge_preserves_context_and_meters_truncated_retry(monkeypatch, course, tmp_path, with_fallback):
+    import json
+    from contextvars import ContextVar
+
+    from mammoth_os.llm_client import FallbackAdapter
+    from mammoth_os.llm_completion import Completion
+    from mammoth_os.runtime_ledger import RuntimeLedger, ledger_context
+
+    payload = deepcopy(course["modules"][0]["lessons"][0])
+    request_scope = ContextVar("authoring_request_scope", default="missing")
+    calls = []
+
+    class Client:
+        model = "fixture"
+
+        async def generate(self, prompt, **kwargs):
+            return (await self.generate_completion(prompt, **kwargs)).text
+
+        async def generate_completion(self, prompt, **kwargs):
+            calls.append((request_scope.get(), kwargs["max_tokens"]))
+            return Completion(text=json.dumps(payload),
+                              finish_reason="length" if len(calls) == 1 else "stop",
+                              usage={"total_tokens": 10 if len(calls) == 1 else 20})
+
+    client = FallbackAdapter(Client(), Client()) if with_fallback else Client()
+    monkeypatch.setattr("mammoth_os.agents.curriculum_agent.get_llm_client", lambda: client)
+    ledger = RuntimeLedger(tmp_path / "usage.sqlite3")
+    agent = CurriculumAgent(None)
+
+    async def work():
+        return agent._run_async(agent._author_lesson_with_llm(
+            payload, subject="Python", module_title="Foundations", curriculum_title="Python"))
+
+    token = request_scope.set("request-one")
+    try:
+        with ledger_context(ledger):
+            result = asyncio.run(work())
+    finally:
+        request_scope.reset(token)
+    assert result["status"] == "ready"
+    assert result["authoring_attempts"] == 2
+    assert calls == [("request-one", 3200), ("request-one", 3200)]
+    assert ledger.snapshot()["attempts"] == 2
+    assert ledger.snapshot()["reported_tokens"] == 30
+
+
+@pytest.mark.parametrize("reason", ["refusal", "content_filter"])
+def test_authoring_refusal_is_not_accepted_or_retried(monkeypatch, course, reason):
+    import json
+
+    from mammoth_os.llm_completion import Completion
+
+    payload = deepcopy(course["modules"][0]["lessons"][0])
+    calls = []
+
+    class Client:
+        async def generate(self, prompt, **kwargs):
+            return (await self.generate_completion(prompt, **kwargs)).text
+
+        async def generate_completion(self, prompt, **kwargs):
+            calls.append(prompt)
+            return Completion(text=json.dumps(payload), finish_reason=reason)
+
+    monkeypatch.setattr("mammoth_os.agents.curriculum_agent.get_llm_client", lambda: Client())
+    with pytest.raises(LessonAuthoringError) as failure:
+        asyncio.run(CurriculumAgent(None)._author_lesson_with_llm(
+            payload, subject="Python", module_title="Foundations", curriculum_title="Python"))
+    assert failure.value.code == "provider_refusal"
+    assert len(calls) == 1
 
 
 def test_provider_failure_does_not_trigger_extra_authoring_spend(monkeypatch, course):
