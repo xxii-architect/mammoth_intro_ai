@@ -191,6 +191,14 @@ mobile. The lesson outline and learning-progress panel expand on demand.
 No measured retention or time-to-competency is inferred from lesson counts.
 Mastery gates, explicit overrides and backend assessment are unchanged.
 
+Starting a generated lesson rechecks the actual course with the shared
+teaching-readiness validator; model-written `quality.ready` flags cannot
+authorize activation. The session switches curriculum, lesson, exercise and
+learner context only after preparation succeeds. A rejected draft, failed
+exercise-generation call or empty exercise result leaves the previous session
+and its lesson telemetry intact. This is in-memory session recovery, not a
+database transaction or proof of factual accuracy.
+
 Curriculum outlines and lesson authors inspect provider completion metadata when
 available. A truncated outline stays a draft rather than starting lesson
 authoring. A truncated lesson can use the existing single correction attempt;
