@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Activity, AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, WifiOff } from 'lucide-react'
 import { api } from '../api/client'
+import useDismissable from '../lib/useDismissable'
+import './workspace-chrome.css'
 
 const RUNTIME_STATUS_STORAGE_KEY = 'mammoth-runtime-status-expanded'
 
@@ -12,6 +14,9 @@ function statusTone(state) {
 
 export default function RuntimeStatusBanner({ title = 'Runtime status', compact = false, header = false, mobile = false }) {
   const [runtime, setRuntime] = useState(null)
+  const rootRef = useRef(null)
+  const triggerRef = useRef(null)
+  const dialogRef = useRef(null)
   const [expanded, setExpanded] = useState(() => {
     if (header) return false
     if (typeof window === 'undefined') return false
@@ -21,6 +26,11 @@ export default function RuntimeStatusBanner({ title = 'Runtime status', compact 
       return false
     }
   })
+
+  useDismissable(header && expanded, rootRef, setExpanded, triggerRef)
+  useEffect(() => {
+    if (header && expanded) dialogRef.current?.focus()
+  }, [header, expanded])
 
   useEffect(() => {
     if (header) return
@@ -63,8 +73,9 @@ export default function RuntimeStatusBanner({ title = 'Runtime status', compact 
 
   if (header) {
     return (
-      <div style={{ position: 'relative', display: 'inline-flex' }}>
+      <div ref={rootRef} style={{ position: 'relative', display: 'inline-flex' }}>
         <button
+          ref={triggerRef}
           type="button"
           onClick={() => setExpanded(value => !value)}
           aria-expanded={expanded}
@@ -86,11 +97,13 @@ export default function RuntimeStatusBanner({ title = 'Runtime status', compact 
         </button>
         {expanded && (
           <div
+            ref={dialogRef}
+            tabIndex={-1}
+            className="workspace-header-popover"
             role="dialog"
             aria-label={title}
             style={{
-              position: 'fixed', top: 56, right: 12, zIndex: 9001,
-              width: 'min(360px, calc(100vw - 24px))', maxHeight: 'min(70vh, 520px)',
+              zIndex: 9001,
               overflowY: 'auto', padding: 14, borderRadius: 14,
               border: `1px solid ${tone}55`, borderTop: `2px solid ${tone}`,
               background: 'var(--card)', backdropFilter: 'blur(20px)',

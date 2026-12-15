@@ -49,7 +49,26 @@ Thread changes wait for successful responses; a failed open retains the previous
 conversation. Read errors remain recoverable inside the mobile drawer, which
 supports Escape, focus containment/return and 44px history controls. Closed
 navigation is inert, and the rest of the app is inert while the mobile drawer
-is open. Broader visual/flow polish remains a separate follow-up slice.
+is open.
+
+The final scoped shell/sidebar polish uses `useDismissable` for nonmodal header
+popovers and chat disclosures: Escape restores the trigger, while outside pointer
+interaction or keyboard focus leaving the surface dismisses it without stealing
+the new focus. Cancelling a thread rename takes precedence over closing the mobile
+drawer. Runtime and notification details receive focus when opened; quick assist
+focuses its input and retains its draft on dismissal. These changes do not alter
+notification mutations, provider routing or conversation ownership.
+
+Chat uses a centered 76ch transcript and matching composer, wrapping long text
+without forcing horizontal page scrolling. Composer controls, selects, header
+popovers and sidebar account controls have 44px touch targets. Short viewports
+shrink the conversation card instead of placing its composer below the viewport;
+textarea growth is bounded by both 220px and 30dvh. Browser cases at 320/390/430px
+portrait, 844x390 landscape and desktop measure reading space, keyboard scrolling,
+composer visibility, focus return and retained drafts. The existing ATLAS cases
+continue to require more than 55% of the available height for reading at
+320/390/430px and in focused landscape. This completes the three scoped UI slices,
+not the remaining platform/hosted-staging roadmap or an accessibility certification.
 
 The UI CI workflow runs a separate `ui-interactions` job against a
 fixture-configured Vite server and local Monaco assets. It covers the ATLAS,

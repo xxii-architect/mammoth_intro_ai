@@ -19,6 +19,7 @@ import LoginPage from './pages/LoginPage'
 import First15MinutesModal from './components/First15MinutesModal'
 import { useOnboardingState } from './lib/onboardingState'
 import WorkspaceChrome from './components/WorkspaceChrome'
+import useDismissable from './lib/useDismissable'
 
 const HomePage = lazy(() => import('./pages/HomePage'))
 const AgentPage = lazy(() => import('./pages/AgentPage'))
@@ -473,6 +474,9 @@ function MammothMindPill({ currentPage, isMobile = false, compact = isMobile, se
   const [mode, setMode] = useState('assistant')
   const [strictGuard, setStrictGuard] = useState(true)
   const bottomRef = useRef(null)
+  const popoverRef = useRef(null)
+  const triggerRef = useRef(null)
+  const inputRef = useRef(null)
   const fabLabel = 'Mammoth Mind'
   const fabSubLabel = isMammothMindSurface ? 'Quick assist' : 'Page-aware tutor'
   const lastAssistantIndex = (() => {
@@ -486,12 +490,15 @@ function MammothMindPill({ currentPage, isMobile = false, compact = isMobile, se
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [history])
 
+  useDismissable(open, popoverRef, setOpen, triggerRef)
   useEffect(() => {
-    if (!open) return undefined
-    const onKey = (e) => { if (e.key === 'Escape') setOpen(false) }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    if (open) inputRef.current?.focus()
   }, [open])
+
+  const close = () => {
+    setOpen(false)
+    triggerRef.current?.focus()
+  }
 
   const send = async () => {
     if (!input.trim() || busy) return
@@ -579,8 +586,9 @@ function MammothMindPill({ currentPage, isMobile = false, compact = isMobile, se
   }
 
   return (
-    <>
+    <div ref={popoverRef} style={{ display: 'inline-flex' }}>
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setOpen(o => !o)}
         aria-expanded={open}
@@ -600,7 +608,7 @@ function MammothMindPill({ currentPage, isMobile = false, compact = isMobile, se
       </button>
 
       {open && (
-        <div role="dialog" aria-label="Mammoth Mind" style={{
+        <div role="dialog" aria-label="Mammoth Mind" className="workspace-quick-panel" style={{
           position: 'fixed',
           top: isMobile ? 'auto' : 56,
           bottom: isMobile ? 0 : 'auto',
@@ -627,9 +635,9 @@ function MammothMindPill({ currentPage, isMobile = false, compact = isMobile, se
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               {currentPage !== 'chat' && setPage && (
-                <button onClick={() => { setOpen(false); setPage('chat') }} title="Open the full Mammoth Mind workspace" style={{ background: 'none', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 8, cursor: 'pointer', color: 'var(--txt-sec)', fontSize: '0.7rem', padding: '5px 8px' }}>Full view →</button>
+                <button onClick={() => { close(); setPage('chat') }} title="Open the full Mammoth Mind workspace" style={{ background: 'none', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 8, cursor: 'pointer', color: 'var(--txt-sec)', fontSize: '0.7rem', padding: '5px 8px' }}>Full view →</button>
               )}
-              <button onClick={() => setOpen(false)} aria-label="Close" style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--txt-sec)', fontSize: '1rem', padding: 4 }}>✕</button>
+              <button onClick={close} aria-label="Close" style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--txt-sec)', fontSize: '1rem', padding: 4 }}>✕</button>
             </div>
           </div>
 
@@ -742,18 +750,21 @@ function MammothMindPill({ currentPage, isMobile = false, compact = isMobile, se
 
           <div style={{ padding: '10px 12px', display: 'flex', gap: 8 }}>
             <input
+              ref={inputRef}
+              aria-label="Quick assist message"
               value={input}
               onChange={e => setInput(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && !e.shiftKey && send()}
               placeholder="Ask Mammoth Mind… (or /research, /web)"
               style={{
-                flex: 1, background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)',
+                flex: 1, minWidth: 0, background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)',
                 borderRadius: 8, color: 'var(--txt-pri)', fontSize: '0.8rem',
-                padding: '8px 10px', outline: 'none',
+                padding: '8px 10px',
               }}
             />
             <button
               onClick={send}
+              aria-label="Send quick assist message"
               disabled={busy}
               style={{
                 padding: '8px 14px', borderRadius: 8, border: 'none',
@@ -766,7 +777,7 @@ function MammothMindPill({ currentPage, isMobile = false, compact = isMobile, se
           </div>
         </div>
       )}
-    </>
+    </div>
   )
 }
 
@@ -805,6 +816,7 @@ export default function App() {
     const drawer = sidebarRef.current
     drawer?.querySelector('button')?.focus()
     const onKeyDown = event => {
+      if (event.defaultPrevented) return
       if (event.key === 'Escape') {
         event.preventDefault()
         setSidebarOpen(false)
@@ -999,6 +1011,7 @@ export default function App() {
             return (
               <button
                 key={id}
+                aria-current={active ? 'page' : undefined}
                 onClick={() => { setPage(id); if (isMobile) setSidebarOpen(false) }}
                 style={{
                   width: '100%', display: 'flex', alignItems: 'center', gap: 9,
@@ -1024,10 +1037,10 @@ export default function App() {
           <div id="workspace-chat-history" className="workspace-history-host" ref={setSidebarHost} hidden={!historyExpanded} />
         </section>
 
-        <div style={{ padding: '10px 12px', borderTop: '1px solid rgba(255,255,255,0.06)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div className="workspace-sidebar-footer" style={{ padding: '10px 12px', borderTop: '1px solid rgba(255,255,255,0.06)', display: 'flex', flexDirection: 'column', gap: 8 }}>
           {/* Signed-in user identity */}
           {user && (
-            <div style={{ fontSize: '0.68rem', color: 'rgba(255,255,255,0.3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <div style={{ fontSize: '0.68rem', color: 'var(--txt-mut)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {user.email || (isGuest ? 'Guest session' : 'Signed in')}
             </div>
           )}
@@ -1038,7 +1051,7 @@ export default function App() {
               style={{
                 display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
                 padding: '6px 10px', borderRadius: 6, border: '1px solid rgba(255,255,255,0.1)',
-                background: 'transparent', color: 'rgba(255,255,255,0.35)', fontSize: '0.72rem',
+                background: 'transparent', color: 'var(--txt-sec)', fontSize: '0.72rem',
                 cursor: 'pointer',
               }}
             >

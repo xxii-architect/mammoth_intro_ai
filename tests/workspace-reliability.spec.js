@@ -485,6 +485,7 @@ test(`unified sidebar shows retryable reads and rejects failed history mutations
   await expect(page.getByText('Recovered saved content.', { exact: true })).toBeVisible()
   mutationFailure = false
   if (width < 768) await page.getByRole('button', { name: 'Toggle navigation' }).click()
+  await list.getByRole('button', { name: 'Options for chat: Saved work' }).click()
   await list.getByRole('button', { name: 'Delete chat: Saved work' }).click()
   await expect(list.getByText('No saved chats yet.', { exact: false })).toBeVisible()
   await expect(page.getByText('Recovered saved content.', { exact: true })).toHaveCount(0)
@@ -577,6 +578,159 @@ for (const operation of ['list', 'open', 'rename', 'delete', 'create']) {
 }
 
 const notification = { id: 'notice-one', title: 'Saved review', body: 'Your review is available.', read: false, type: 'info' }
+
+for (const viewport of [
+  { width: 320, height: 568 }, { width: 390, height: 844 }, { width: 430, height: 932 },
+  { width: 844, height: 390 }, { width: 1440, height: 900 },
+]) {
+  test(`workspace polish keeps reading and composer reachable at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+    const errors = await mountUnifiedSidebar(page, viewport.width, {
+      '/api/mammoth/chat/history': { chat_history: [{ role: 'user',
+        message: `${'A readable saved conversation with room to think.\n'.repeat(50)}https://example.test/${'long-source-path-'.repeat(30)}` },
+        { role: 'assistant', message: 'A clear answer, with the recorded output still available to save or export.' }] },
+    })
+    await page.setViewportSize(viewport)
+    await page.locator('.chat-workspace').evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)))
+    const input = page.getByRole('textbox', { name: 'Message MammothOS' })
+    await input.fill('My draft survives the layout changes.')
+    const feed = page.getByRole('region', { name: 'Conversation messages' })
+    const header = page.getByRole('banner', { name: 'Workspace header' })
+    const bounds = await feed.boundingBox()
+    expect(bounds.height).toBeGreaterThan((viewport.height - (await header.boundingBox()).height) * 0.55)
+    const composer = page.getByLabel('Message composer')
+    const composerBounds = await composer.boundingBox()
+    expect(composerBounds.y + composerBounds.height).toBeLessThanOrEqual(viewport.height)
+    for (const button of await composer.locator('.composer-box').getByRole('button').all()) {
+      const target = await button.boundingBox()
+      expect(target.width).toBeGreaterThanOrEqual(44)
+      expect(target.height).toBeGreaterThanOrEqual(44)
+    }
+    expect(await page.locator('.chat-transcript').evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+    if (viewport.width === 1440) expect((await page.locator('.chat-transcript').boundingBox()).width).toBeLessThanOrEqual(800)
+    await feed.focus()
+    await page.keyboard.press('Home')
+    await expect.poll(() => feed.evaluate(element => element.scrollTop)).toBeLessThanOrEqual(1)
+    await page.keyboard.press('End')
+    await expect.poll(() => feed.evaluate(element => element.scrollTop)).toBeGreaterThan(100)
+    for (const action of [feed.getByRole('button', { name: 'Copy', exact: true }), feed.getByRole('button', { name: 'Save card', exact: true }), feed.locator('summary', { hasText: 'Save / export output' })]) {
+      expect((await action.boundingBox()).height).toBeGreaterThanOrEqual(44)
+    }
+    if (viewport.width < 768) {
+      await header.getByRole('button', { name: 'Toggle navigation' }).click()
+      const sidebar = page.getByLabel('Workspace sidebar', { exact: true })
+      expect((await sidebar.getByRole('button', { name: 'Sign out', exact: true }).boundingBox()).height).toBeGreaterThanOrEqual(44)
+      await expect(sidebar.getByRole('navigation').getByRole('button', { name: 'Mammoth Mind', exact: true })).toHaveAttribute('aria-current', 'page')
+      await page.mouse.click(viewport.width - 8, viewport.height / 2)
+      await expect(sidebar).toBeHidden()
+      await expect(header.getByRole('button', { name: 'Toggle navigation' })).toBeFocused()
+    }
+    await expect(input).toHaveValue('My draft survives the layout changes.')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await page.screenshot({ path: test.info().outputPath(`workspace-polish-${viewport.width}x${viewport.height}.png`) })
+    expect(errors).toEqual([])
+  })
+}
+
+for (const viewport of [{ width: 320, height: 568 }, { width: 844, height: 390 }, { width: 1280, height: 800 }]) {
+  test(`workspace popovers dismiss and return focus at ${viewport.width}px`, async ({ page }) => {
+    const errors = await mountUnifiedSidebar(page, viewport.width, {
+      '/api/runtime/status': { state: 'blocked', recommendation: 'Provider unavailable. Retry after configuring access.' },
+      '/api/notifications/unread-count': { status: 'ok', unread_count: 1 },
+      '/api/notifications': { status: 'ok', unread_count: 1, notifications: [notification] },
+    })
+    await page.setViewportSize(viewport)
+    const header = page.getByRole('banner', { name: 'Workspace header' })
+    const runtime = header.getByRole('button', { name: 'Runtime blocked', exact: true })
+    await runtime.click()
+    const status = page.getByRole('dialog', { name: 'MammothOS runtime' })
+    await expect(status).toBeFocused()
+    await expect(status).toContainText('Provider unavailable.')
+    const checkBounds = async locator => {
+      const bounds = await locator.boundingBox()
+      expect(bounds.x).toBeGreaterThanOrEqual(0)
+      expect(bounds.y).toBeGreaterThanOrEqual(0)
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(viewport.width)
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(viewport.height)
+    }
+    await checkBounds(status)
+    await page.keyboard.press('Escape')
+    await expect(status).toHaveCount(0)
+    await expect(runtime).toBeFocused()
+    await runtime.click()
+    const bell = header.getByRole('button', { name: 'Notifications', exact: true })
+    await bell.click()
+    await expect(status).toHaveCount(0)
+    const inbox = page.getByRole('region', { name: 'Notification inbox' })
+    await expect(inbox).toBeFocused()
+    await expect(inbox.getByText('Saved review', { exact: true })).toBeVisible()
+    await checkBounds(inbox)
+    for (const button of await inbox.getByRole('button').all()) {
+      const target = await button.boundingBox()
+      expect(target.width).toBeGreaterThanOrEqual(44)
+      expect(target.height).toBeGreaterThanOrEqual(44)
+    }
+    await page.keyboard.press('Escape')
+    await expect(inbox).toHaveCount(0)
+    await expect(bell).toBeFocused()
+    const quick = header.getByRole('button', { name: /Mammoth Mind/ })
+    await quick.click()
+    const assist = page.getByRole('dialog', { name: 'Mammoth Mind', exact: true })
+    const quickInput = assist.getByRole('textbox', { name: 'Quick assist message' })
+    await expect(quickInput).toBeFocused()
+    await quickInput.fill('Keep this quick-assist draft.')
+    await checkBounds(assist)
+    await assist.getByRole('button', { name: 'Close', exact: true }).click()
+    await expect(quick).toBeFocused()
+    await quick.click()
+    await expect(quickInput).toHaveValue('Keep this quick-assist draft.')
+    await assist.getByRole('button', { name: 'Send quick assist message' }).focus()
+    await page.keyboard.press('Tab')
+    await expect(assist).toHaveCount(0)
+    await expect(runtime).toBeFocused()
+    await header.getByRole('button', { name: 'More chat options' }).click()
+    const options = page.getByRole('dialog', { name: 'Chat options' })
+    await options.getByRole('button', { name: /Show repo & run details/ }).focus()
+    await page.keyboard.press('Tab')
+    await expect(options).toHaveCount(0)
+    await expect(quick).toBeFocused()
+    expect(errors).toEqual([])
+  })
+}
+
+test('workspace thread disclosures dismiss before the mobile drawer and never save a cancelled rename', async ({ page }) => {
+  const writes = []
+  const errors = await mountUnifiedSidebar(page, 390, {
+    '/api/mammoth/chat/threads': { threads: [{ id: 'saved', title: 'Saved work' }] },
+    '/api/mammoth/chat/threads/saved': request => { writes.push(request.method()); return {} },
+  })
+  await page.getByRole('button', { name: 'Toggle navigation' }).click()
+  const sidebar = page.getByRole('dialog', { name: 'Workspace sidebar' })
+  const more = sidebar.getByRole('button', { name: 'Options for chat: Saved work' })
+  await more.click()
+  await page.keyboard.press('Escape')
+  await expect(more).toBeFocused()
+  await expect(more).toHaveAttribute('aria-expanded', 'false')
+  await expect(sidebar).toBeVisible()
+  await more.click()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Enter')
+  await sidebar.getByRole('textbox', { name: 'Chat name' }).fill('Do not save this name')
+  await page.keyboard.press('Tab')
+  await expect(sidebar.getByRole('button', { name: 'Save chat name' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(sidebar.getByRole('textbox', { name: 'Chat name' })).toHaveCount(0)
+  await expect(more).toBeFocused()
+  await expect(sidebar).toBeVisible()
+  await sidebar.getByRole('button', { name: 'Workspace', exact: true }).click()
+  await expect(more).toHaveAttribute('aria-expanded', 'false')
+  await more.click()
+  await sidebar.getByRole('button', { name: 'Delete chat: Saved work' }).focus()
+  await page.keyboard.press('Tab')
+  await expect(more).toHaveAttribute('aria-expanded', 'false')
+  await expect(sidebar).toBeVisible()
+  expect(writes).toEqual([])
+  expect(errors).toEqual([])
+})
 const inbox = (notifications = [notification]) => ({ status: 'ok', notifications, unread_count: notifications.filter(n => !n.read).length })
 
 for (const width of [320, 1280]) {
@@ -1889,7 +2043,7 @@ for (const width of [375, 1280]) {
     await expect(lane).toBeVisible()
     await expect(lane).toHaveCSS('background-color', 'rgb(13, 17, 23)')
     await expect(lane).toHaveCSS('color', 'rgb(226, 232, 240)')
-    await expect(lane).toHaveCSS('min-height', '36px')
+    expect((await lane.boundingBox()).height).toBeGreaterThanOrEqual(44)
     await lane.selectOption('coding_agent')
     await expect(page.getByRole('combobox', { name: 'Coding task' })).toBeVisible()
     await lane.selectOption('assistant')
@@ -2465,6 +2619,7 @@ test('chat templates open from the composer or by typing a slash, and chat optio
   await expect(dialog.getByText('Deep reasoning', { exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Prompt templates' })).toBeFocused()
   await input.fill('/pl')
   await expect(dialog.getByRole('button', { name: /^\/plan/ })).toBeVisible()
   await expect(dialog.getByRole('button', { name: /^\/guide/ })).toHaveCount(0)

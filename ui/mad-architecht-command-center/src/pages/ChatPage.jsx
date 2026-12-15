@@ -18,6 +18,7 @@ import { TrustBadgeRow } from '../components/TrustSurfaces'
 import RepoSourcesPanel from '../components/RepoSourcesPanel'
 import MessageRating, { isRateable, messageFeedbackKey } from '../components/MessageRating'
 import { WorkspaceHeaderActions, WorkspaceSidebarContent, useWorkspaceSidebar } from '../components/WorkspaceChrome'
+import useDismissable from '../lib/useDismissable'
 
 const TASK_CARD_STORAGE_KEY = 'mammoth_chat_task_cards_v1'
 
@@ -91,27 +92,6 @@ const TOOLBAR_ICON_BUTTON = { display: 'inline-flex', alignItems: 'center', just
 const TOOLBAR_ICON_ACTIVE = { border: '1px solid rgba(77,166,255,0.35)', background: 'rgba(77,166,255,0.08)', color: 'var(--photon)' }
 const MENU_ITEM = { display: 'flex', alignItems: 'center', gap: 10, width: '100%', textAlign: 'left', padding: '8px 10px', borderRadius: 8, border: 'none', background: 'transparent', color: 'var(--txt-pri)', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer' }
 const COMPOSER_MAX_HEIGHT = 220
-
-function useDismissable(open, ref, setOpen, triggerRef) {
-  useEffect(() => {
-    if (!open) return undefined
-    const onPointerDown = (event) => {
-      if (ref.current && !ref.current.contains(event.target)) setOpen(false)
-    }
-    const onKeyDown = (event) => {
-      if (event.key === 'Escape') {
-        setOpen(false)
-        triggerRef?.current?.focus()
-      }
-    }
-    document.addEventListener('mousedown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
-    }
-  }, [open, ref, setOpen, triggerRef])
-}
 
 const SLASH_ACTIONS = [
   '/agent coding_agent Patch the current feature safely',
@@ -604,6 +584,7 @@ export default function ChatPage({ setPage }) {
   const activeRunIdRef = useRef(null)
   const threadSidebarRef = useRef(null)
   const templatesRef = useRef(null)
+  const templatesTriggerRef = useRef(null)
   const moreMenuRef = useRef(null)
   const moreMenuTriggerRef = useRef(null)
   const composerInputRef = useRef(null)
@@ -1404,12 +1385,16 @@ export default function ChatPage({ setPage }) {
     send(action.message, action.agentId)
   }
 
-  useDismissable(Boolean(quickActionsOpen), templatesRef, setQuickActionsOpen)
+  useDismissable(Boolean(quickActionsOpen), templatesRef, setQuickActionsOpen, quickActionsOpen === 'slash' ? composerInputRef : templatesTriggerRef)
   useDismissable(moreMenuOpen, moreMenuRef, setMoreMenuOpen, moreMenuTriggerRef)
 
   useEffect(() => {
     if (moreMenuOpen) moreMenuRef.current?.querySelector('[role="dialog"] button')?.focus()
   }, [moreMenuOpen])
+
+  useEffect(() => {
+    if (quickActionsOpen === 'button') templatesRef.current?.querySelector('[role="dialog"] button')?.focus()
+  }, [quickActionsOpen])
 
   const closeChatOptions = () => {
     setMoreMenuOpen(false)
@@ -1439,7 +1424,7 @@ export default function ChatPage({ setPage }) {
   }
 
   return (
-    <div className="page-enter" style={{ padding: isMobile ? 8 : 16, height: '100%', boxSizing: 'border-box', display: 'flex', flexDirection: 'column' }}>
+    <div className="page-enter chat-workspace" style={{ height: '100%', boxSizing: 'border-box', display: 'flex', flexDirection: 'column' }}>
       {successToast && (
         <div style={{ position: 'fixed', top: 16, right: 16, zIndex: 70, maxWidth: 420, borderRadius: 12, border: '1px solid rgba(34,197,94,0.35)', background: 'rgba(6,25,15,0.95)', boxShadow: '0 10px 30px rgba(0,0,0,0.35)', padding: '10px 12px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: '#86efac', fontSize: '0.72rem', fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 4 }}>
@@ -1475,7 +1460,7 @@ export default function ChatPage({ setPage }) {
         )}
 
       <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'grid', gridTemplateColumns: showInlineRightRail ? 'minmax(0, 2.3fr) minmax(340px, 1fr)' : 'minmax(0, 1fr)', gridTemplateRows: 'minmax(0, 1fr)', gap: 18 }}>
-        <div className="glass-card-solid" style={{ display: 'flex', flexDirection: 'column', minHeight: 360, height: '100%', boxSizing: 'border-box', overflow: 'hidden' }}>
+        <div className="glass-card-solid" style={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%', boxSizing: 'border-box', overflow: 'hidden' }}>
           <WorkspaceHeaderActions title="Mammoth Mind">
               <button
                 type="button"
@@ -1599,9 +1584,10 @@ export default function ChatPage({ setPage }) {
               </div>
           </WorkspaceHeaderActions>
 
-          <div style={{ flex: 1, overflowY: 'auto', padding: isMobile ? '14px 12px' : '18px 20px', display: 'flex', flexDirection: 'column', gap: 16, minHeight: 0 }}>
+          <div className="chat-feed" role="region" aria-label="Conversation messages" tabIndex={0}>
+            <div className="chat-transcript">
             {history.length === 0 && (
-              <div style={{ margin: '24px auto', maxWidth: 680, textAlign: 'center' }}>
+              <div className="chat-empty-state" style={{ maxWidth: 680, textAlign: 'center' }}>
                 <Sparkles size={28} color="var(--photon)" style={{ marginBottom: 10 }} />
                 <p style={{ fontSize: '0.92rem', color: 'var(--txt-pri)', margin: '0 0 8px' }}>What would you like to work on?</p>
                 <p style={{ fontSize: '0.8rem', color: 'var(--txt-mut)', margin: 0, lineHeight: 1.7 }}>
@@ -1631,9 +1617,10 @@ export default function ChatPage({ setPage }) {
               </div>
             )}
             <div ref={bottomRef} />
+            </div>
           </div>
 
-          <div style={{ padding: isMobile ? '8px 8px 10px' : '10px 14px 14px' }}>
+          <div className="chat-composer">
             <p aria-label="Conversation mode" style={{ margin: '0 4px 6px', fontSize: '0.7rem', color: 'var(--txt-mut)' }}>
               {selectedAgent.label} · {agentMode ? 'Tools on' : 'Direct chat'}
             </p>
@@ -1692,6 +1679,7 @@ export default function ChatPage({ setPage }) {
                 onRemove={(id) => setAttachedFiles(prev => prev.filter(f => f.file_id !== id))}
                 leadingActions={(
                   <button
+                    ref={templatesTriggerRef}
                     type="button"
                     onClick={() => setQuickActionsOpen((prev) => (prev ? false : 'button'))}
                     aria-label="Prompt templates"
@@ -1738,7 +1726,7 @@ export default function ChatPage({ setPage }) {
                   }}
                   rows={1}
                   placeholder={isMobile ? 'Ask MammothOS anything… (/ for commands)' : 'Ask MammothOS anything — debug, plan, patch, or think it through… (type / for commands)'}
-                  style={{ display: 'block', width: '100%', minWidth: 0, boxSizing: 'border-box', resize: 'none', minHeight: 40, maxHeight: COMPOSER_MAX_HEIGHT, overflowY: 'auto', background: 'transparent', border: 'none', outline: 'none', color: 'var(--txt-pri)', fontSize: '0.94rem', padding: '8px 6px 4px', lineHeight: 1.55 }}
+                  style={{ display: 'block', width: '100%', minWidth: 0, boxSizing: 'border-box', resize: 'none', minHeight: 40, overflowY: 'auto', background: 'transparent', border: 'none', color: 'var(--txt-pri)', fontSize: '0.94rem', padding: '8px 6px 4px', lineHeight: 1.55 }}
                 />
               </FileAttachmentPanel>
             </div>
