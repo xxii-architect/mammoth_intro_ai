@@ -649,6 +649,22 @@ or establish quiescence. Source ownership, complete backups, fresh-target
 restore, hosted acceptance and real rollback remain separate approval gates.
 Only disposable PostgreSQL fixtures apply this schema in the test suite.
 
+The experimental `PostgresLearnerTransactions` facade adds active-account
+workspace reads and revision-bound draft save/clear operations. It checks the
+owner, namespace, current account, owner-bundle revision, draft revision and
+exercise identity under a row lock. Save/clear changes only the draft column
+and bundle revision; it does not submit work or change state, mastery or models.
+Ordinary saves retain unknown draft metadata; explicit clear resets the draft.
+Corrupt records and storage failures are errors, never empty recovery success.
+
+The shared workspace helper separates persisted content identity from an
+optional `learning_account_epoch` request fence. Existing no-epoch identities
+stay compatible. Participating account writers must advance that epoch on
+every switch; after returning, saved content survives but old request tokens
+do not. This does not wire account switching, deletion, approvals or operation
+cancellation to PostgreSQL, and it does not add epoch advancement to the live
+account routes. No runtime backend selector or production schema is changed.
+
 ## Replica boundary and verification
 
 This release is **not independent-replica readiness**. Generic JSON RPCs and the
@@ -668,7 +684,7 @@ unknown costs, settlement and completion wiring. Local equivalent:
 $env:PYTHONPATH="$PWD\src"
 $env:MAMMOTH_TEST_POSTGRES_CONTAINER="your-dedicated-test-container"
 $env:MAMMOTH_REQUIRE_POSTGRES_TESTS="1"
-python -m pytest tests\test_shared_state_admission.py tests\test_postgres_run_store.py tests\test_postgres_learner_bundle.py tests\test_postgres_documents.py tests\test_generated_artifacts.py tests\test_postgres_chat_threads.py -q
+python -m pytest tests\test_shared_state_admission.py tests\test_postgres_run_store.py tests\test_postgres_learner_bundle.py tests\test_postgres_learner_transactions.py tests\test_postgres_documents.py tests\test_generated_artifacts.py tests\test_postgres_chat_threads.py -q
 ```
 
 The named container must be dedicated test infrastructure. Tests create/drop a

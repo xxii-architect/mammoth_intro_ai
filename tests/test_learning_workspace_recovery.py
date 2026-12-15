@@ -93,6 +93,39 @@ def test_reset_epoch_invalidates_inflight_drafts(workspace):
     assert error.value.status_code == 409
 
 
+def test_account_epoch_fences_old_requests_without_discarding_saved_drafts(workspace):
+    saved = save(workspace, lesson_response="Retain across account visits")
+    state = api_server._load_atlas_state()
+    path = api_server._learning_workspace_path(state)
+    state["learning_account_epoch"] = "returned-to-account"
+    restored = learning_workspace.workspace_snapshot(state, learning_workspace.read_workspace(path))
+    assert restored["exercise_key"] != saved["exercise_key"]
+    assert restored["values"]["lesson_response"] == "Retain across account visits"
+    assert restored["saved_at"] == saved["saved_at"]
+    before = path.read_bytes()
+    assert learning_workspace.save_workspace(path, state, saved, "late") is None
+    assert path.read_bytes() == before
+    updated = learning_workspace.save_workspace(path, state, {
+        **restored, "values": {**restored["values"], "lesson_response": "Resumed"},
+    }, "resumed")
+    assert updated["values"]["lesson_response"] == "Resumed"
+    assert learning_workspace.read_workspace(path)["exercise_key"] == workspace["exercise_key"]
+    learning_workspace.clear_workspace(path, state, "cleared")
+    cleared = learning_workspace.workspace_snapshot(state, learning_workspace.read_workspace(path))
+    assert cleared["saved_at"] == "cleared"
+    assert cleared["values"]["lesson_response"] == state["current_exercise"]["starter_response"]
+
+
+def test_ordinary_save_retains_unknown_draft_metadata(workspace):
+    saved = save(workspace, lesson_response="Initial")
+    path = api_server._learning_workspace_path(api_server._load_atlas_state())
+    record = learning_workspace.read_workspace(path)
+    record["extension"] = {"retain": "future metadata"}
+    path.write_text(json.dumps(record), encoding="utf-8")
+    save(saved, lesson_response="Updated")
+    assert learning_workspace.read_workspace(path)["extension"] == record["extension"]
+
+
 def test_recovery_reuses_server_chat_history_instead_of_copying_it(workspace):
     state = api_server._load_atlas_state()
     state["chat_history"] = [{"role": "assistant", "message": "Existing tutor answer"}]
