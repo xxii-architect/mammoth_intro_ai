@@ -186,14 +186,39 @@ BEGIN
         'coverage','hosted_completion_admission_not_all_paid_services');
 END $$;
 
+CREATE OR REPLACE FUNCTION public.mammoth_tenant_audit(p_user uuid, p_tenant uuid, p_limit integer)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+DECLARE events jsonb;
+BEGIN
+    IF p_limit IS NULL OR p_limit < 1 OR p_limit > 100 THEN
+        RAISE EXCEPTION 'Invalid audit limit';
+    END IF;
+    PERFORM 1 FROM public.workspace_memberships
+        WHERE tenant_id=p_tenant AND user_id=p_user AND status='active' AND role IN ('owner','admin')
+        FOR SHARE;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('error','tenant_admin_required');
+    END IF;
+    SELECT coalesce(jsonb_agg(to_jsonb(recent) ORDER BY recent.created_at DESC, recent.id DESC), '[]'::jsonb)
+        INTO events FROM (
+            SELECT id, actor_user_id, action, resource_type, resource_id, metadata, created_at
+            FROM public.audit_events WHERE tenant_id=p_tenant
+            ORDER BY created_at DESC, id DESC LIMIT p_limit
+        ) recent;
+    RETURN jsonb_build_object('contract','mammoth.tenant-audit.v1', 'tenant_id',p_tenant,
+        'coverage','recorded_tenant_events_only_not_all_platform_actions', 'events',events);
+END $$;
+
 REVOKE ALL ON FUNCTION public.mammoth_runtime_memberships(uuid),
     public.mammoth_runtime_policy(uuid,uuid,bigint,bigint),
     public.mammoth_runtime_reserve(uuid,uuid,uuid,text,text,bigint,bigint),
     public.mammoth_runtime_finish(uuid,uuid,uuid,jsonb,boolean),
-    public.mammoth_runtime_usage(uuid,uuid) FROM PUBLIC, anon, authenticated;
+    public.mammoth_runtime_usage(uuid,uuid),
+    public.mammoth_tenant_audit(uuid,uuid,integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.mammoth_runtime_memberships(uuid),
     public.mammoth_runtime_policy(uuid,uuid,bigint,bigint),
     public.mammoth_runtime_reserve(uuid,uuid,uuid,text,text,bigint,bigint),
     public.mammoth_runtime_finish(uuid,uuid,uuid,jsonb,boolean),
-    public.mammoth_runtime_usage(uuid,uuid) TO service_role;
+    public.mammoth_runtime_usage(uuid,uuid),
+    public.mammoth_tenant_audit(uuid,uuid,integer) TO service_role;
 COMMIT;

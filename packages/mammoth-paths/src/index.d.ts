@@ -116,6 +116,21 @@ export type OwnerExecutionChange = { path: string } & (
   | { delete: true; content?: never; edits?: never }
 )
 
+export interface TenantAudit {
+  contract: 'mammoth.tenant-audit.v1'
+  tenant_id: string
+  coverage: 'recorded_tenant_events_only_not_all_platform_actions'
+  events: Array<{
+    id: string
+    actor_user_id: string | null
+    action: string
+    resource_type: string
+    resource_id: string | null
+    metadata: unknown
+    created_at: string
+  }>
+}
+
 export interface PathsClientOptions {
   baseUrl: string
   token?: string
@@ -152,6 +167,7 @@ export interface PathsClient {
   runtimeUsage(): Promise<RuntimeUsage>
   runtimeTenants(): Promise<{ enabled: boolean; tenants: Array<{ tenant_id: string; name: string; role: 'owner' | 'admin' | 'member' | 'viewer' }> }>
   tenantRuntimeUsage(tenantId: string): Promise<TenantRuntimeUsage>
+  tenantAudit(tenantId: string, options?: { limit?: number }): Promise<TenantAudit>
   setTenantRuntimeLimits(tenantId: string, limits: { dailyTokenLimit: number | null; dailyUsdLimitMicros: number | null }): Promise<TenantRuntimeUsage>
   setRuntimeTokenLimit(dailyTokenLimit: number | null): Promise<RuntimeUsage>
   tools(options?: { repo?: string }): Promise<Record<string, unknown>>

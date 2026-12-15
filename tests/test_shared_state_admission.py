@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import uuid
 
 import pytest
@@ -323,6 +324,90 @@ def test_legacy_approval_is_claimed_before_side_effects(tmp_path, monkeypatch):
     assert calls == ["a"]
 
 
+def test_tenant_audit_disabled_and_unavailable_reads_are_explicit(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import api_server
+    import mammoth_os.tenant_admission as admission
+
+    user_id, tenant_id = str(uuid.uuid4()), str(uuid.uuid4())
+    calls = []
+    snapshot = {"contract": "mammoth.tenant-audit.v1", "tenant_id": tenant_id,
+                "coverage": "recorded_tenant_events_only_not_all_platform_actions", "events": []}
+
+    def rpc(name, params):
+        calls.append((name, params))
+        return snapshot
+
+    monkeypatch.setattr(admission, "service_rpc", rpc)
+    monkeypatch.setattr(api_server, "_completion_ledger", lambda: None)
+    monkeypatch.setattr(api_server, "_AUTH_REQUIRED", True)
+    monkeypatch.setattr(api_server, "_resolve_supabase_user", lambda token: {
+        "id": user_id, "email": "", "is_admin": False,
+    })
+    monkeypatch.delenv("MAMMOTH_TENANT_AUDIT_ENABLED", raising=False)
+    headers = {"Authorization": "Bearer synthetic"}
+    url = f"/api/runtime/tenant-audit?tenant_id={tenant_id}"
+    with TestClient(api_server.app) as client:
+        response = client.get(url, headers=headers)
+        assert response.status_code == 503 and response.headers["cache-control"] == "no-store"
+        assert calls == []
+        monkeypatch.setenv("MAMMOTH_TENANT_AUDIT_ENABLED", "1")
+        for invalid in (url + "&limit=0", url + "&limit=101", "/api/runtime/tenant-audit?tenant_id=invalid"):
+            assert client.get(invalid, headers=headers).status_code == 400
+        assert calls == []
+        assert client.get(url + "&user_id=ignored", headers=headers).json() == snapshot
+        assert calls == [("mammoth_tenant_audit", {"p_user": user_id, "p_tenant": tenant_id, "p_limit": 50})]
+        snapshot["tenant_id"] = str(uuid.uuid4())
+        response = client.get(url, headers=headers)
+        assert response.status_code == 503 and snapshot["tenant_id"] not in response.text
+
+        def unavailable(*args):
+            calls.append("unavailable")
+            raise StateUnavailable("synthetic private provider detail")
+
+        monkeypatch.setattr(admission, "service_rpc", unavailable)
+        response = client.get(url, headers=headers)
+        assert response.status_code == 503 and response.headers["cache-control"] == "no-store"
+        assert "synthetic private provider detail" not in response.text
+        assert calls.count("unavailable") == 1
+        monkeypatch.setattr(api_server, "_AUTH_REQUIRED", False)
+        assert client.get(url).status_code == 503
+        assert calls.count("unavailable") == 1
+
+
+def test_tenant_audit_rejects_malformed_service_responses():
+    from mammoth_os.tenant_admission import tenant_audit
+
+    owner, tenant_id = str(uuid.uuid4()), str(uuid.uuid4())
+    event = {"id": str(uuid.uuid4()), "actor_user_id": owner, "resource_id": None,
+             "action": "fixture", "resource_type": "fixture", "metadata": None,
+             "created_at": "2026-12-14T12:00:00+00:00"}
+    snapshot = {"contract": "mammoth.tenant-audit.v1", "tenant_id": tenant_id,
+                "coverage": "recorded_tenant_events_only_not_all_platform_actions", "events": [event]}
+    calls = []
+
+    def rpc(name, params):
+        calls.append(name)
+        return snapshot
+
+    assert tenant_audit(owner, tenant_id, rpc=rpc) == snapshot
+    assert calls == ["mammoth_tenant_audit"]
+    for limit in (True, 0, 101):
+        with pytest.raises(ValueError):
+            tenant_audit(owner, tenant_id, limit, rpc=rpc)
+    assert len(calls) == 1
+    malformed = [None, {**snapshot, "tenant_id": str(uuid.uuid4())},
+                 {**snapshot, "events": [{}]}, {**snapshot, "events": [event, event]}]
+    malformed.extend({**snapshot, "events": [{**event, **change}]} for change in (
+        {"created_at": "not-a-timestamp"}, {"created_at": "2026-12-14"},
+        {"id": "invalid"}, {"metadata": {"amount": float("inf")}},
+    ))
+    for response in malformed:
+        with pytest.raises(StateUnavailable, match="invalid response"):
+            tenant_audit(owner, tenant_id, 1, rpc=lambda *args, response=response: response)
+
+
 @pytest.fixture(scope="module")
 def postgres():
     container = os.environ.get("MAMMOTH_TEST_POSTGRES_CONTAINER")
@@ -405,6 +490,110 @@ INSERT INTO public.mammoth_runtime_prices VALUES
     rpc = rpc_for(postgres)
     return (TenantLedger(owner, tenant_id, rpc=rpc), TenantLedger(member, tenant_id, rpc=rpc),
             TenantLedger(outsider, tenant_id, rpc=rpc), postgres)
+
+
+def test_tenant_audit_api_requires_active_tenant_admin_and_limits_results(tenant, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import api_server
+    import mammoth_os.tenant_admission as admission
+
+    owner, member, outsider, sql = tenant
+    rpc = rpc_for(sql)
+    assert admission.tenant_audit(owner.user_id, owner.tenant_id, rpc=rpc)["events"] == []
+    owner.set_limits(100, 100)
+    owner.set_limits(200, 200)
+    assert len(admission.tenant_audit(owner.user_id, owner.tenant_id, 100, rpc=rpc)["events"]) == 2
+    other_tenant = str(uuid.uuid4())
+    sql(f"""
+INSERT INTO public.tenants(id,slug,name,owner_user_id)
+VALUES('{other_tenant}','{other_tenant}','Other','{outsider.user_id}');
+INSERT INTO public.audit_events(tenant_id,action,resource_type,metadata)
+VALUES('{other_tenant}','foreign_secret','fixture','{{"private":"other tenant"}}');
+""")
+    sql((ROOT / ".mammoth" / "supabase_tenant_admission.sql").read_text(encoding="utf-8"))
+    for role in ("anon", "authenticated"):
+        result = sql(f"SET ROLE {role}; SELECT public.mammoth_tenant_audit("
+                     f"'{owner.user_id}','{owner.tenant_id}',10)", check=False)
+        assert result.returncode != 0 and "permission denied" in result.stderr
+    for limit in ("NULL", "0", "101"):
+        result = sql(f"SET ROLE service_role; SELECT public.mammoth_tenant_audit("
+                     f"'{owner.user_id}','{owner.tenant_id}',{limit})", check=False)
+        assert result.returncode != 0 and "Invalid audit limit" in result.stderr
+    monkeypatch.setattr(admission, "service_rpc", rpc)
+    monkeypatch.setattr(api_server, "_completion_ledger", lambda: None)
+    monkeypatch.setattr(api_server, "_AUTH_REQUIRED", True)
+    monkeypatch.setattr(api_server, "_resolve_supabase_user", lambda token: {
+        "id": token, "email": "", "is_admin": token == outsider.user_id,
+    } if token in {owner.user_id, member.user_id, outsider.user_id} else None)
+    monkeypatch.setenv("MAMMOTH_TENANT_AUDIT_ENABLED", "1")
+    url = f"/api/runtime/tenant-audit?tenant_id={owner.tenant_id}"
+    owner_headers = {"Authorization": f"Bearer {owner.user_id}", "X-Mammoth-Tenant-ID": other_tenant}
+    member_headers = {"Authorization": f"Bearer {member.user_id}"}
+    outsider_headers = {"Authorization": f"Bearer {outsider.user_id}"}
+    with TestClient(api_server.app) as client:
+        assert client.get(url).status_code == 401
+        assert client.get(url, headers=member_headers).status_code == 403
+        assert client.get(url, headers=outsider_headers).status_code == 403
+        response = client.get(url + "&limit=1", headers=owner_headers)
+        assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+        payload = response.json()
+        assert payload["contract"] == "mammoth.tenant-audit.v1"
+        assert payload["tenant_id"] == owner.tenant_id
+        assert payload["coverage"] == "recorded_tenant_events_only_not_all_platform_actions"
+        assert len(payload["events"]) == 1
+        assert payload["events"][0]["action"] == "runtime_admission_policy_changed"
+        assert payload["events"][0]["metadata"]["daily_tokens"] == 200
+        assert "foreign_secret" not in response.text and "other tenant" not in response.text
+        sql(f"UPDATE public.workspace_memberships SET role='admin' "
+            f"WHERE tenant_id='{owner.tenant_id}' AND user_id='{member.user_id}'")
+        assert client.get(url, headers=member_headers).status_code == 200
+        sql(f"UPDATE public.workspace_memberships SET status='revoked' WHERE tenant_id='{owner.tenant_id}'")
+        assert client.get(url, headers=member_headers).status_code == 403
+        assert client.get(url, headers=owner_headers).status_code == 403
+    event_ids = ["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"]
+    for identity in event_ids:
+        sql(f"INSERT INTO public.audit_events(id,tenant_id,action,resource_type,created_at) VALUES("
+            f"'{identity}','{owner.tenant_id}','tie','fixture','2999-01-01T00:00:00Z')")
+    sql(f"UPDATE public.workspace_memberships SET status='active' "
+        f"WHERE tenant_id='{owner.tenant_id}' AND user_id='{owner.user_id}'")
+    assert [row["id"] for row in admission.tenant_audit(owner.user_id, owner.tenant_id, 2, rpc=rpc)["events"]] == event_ids[::-1]
+
+
+@pytest.mark.parametrize("change", ["revoked", "viewer"])
+def test_tenant_audit_waits_for_membership_revocation(tenant, change):
+    owner, _, _, postgres = tenant
+    update = "status='revoked'" if change == "revoked" else "role='viewer'"
+    application = "mammoth_test_" + uuid.uuid4().hex
+    process = subprocess.Popen(
+        ["docker", "exec", "-i", postgres.container, "psql", "-U", "postgres", "-d", postgres.database,
+         "-X", "-q", "--set=ON_ERROR_STOP=1"],
+        text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        process.stdin.write(
+            f"SET application_name='{application}'; BEGIN; "
+            f"UPDATE public.workspace_memberships SET {update} "
+            f"WHERE tenant_id='{owner.tenant_id}' AND user_id='{owner.user_id}';\n"
+        )
+        process.stdin.flush()
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if postgres(f"SELECT count(*) FROM pg_stat_activity WHERE application_name='{application}' "
+                        "AND state='idle in transaction'") == "1":
+                break
+            if process.poll() is not None:
+                raise AssertionError("Membership update exited before acquiring its lock")
+            time.sleep(0.05)
+        else:
+            raise AssertionError("Membership update did not acquire its lock")
+        query = f"SELECT public.mammoth_tenant_audit('{owner.user_id}','{owner.tenant_id}',50)"
+        blocked = postgres(f"SET ROLE service_role; SET lock_timeout='200ms'; {query}", check=False)
+        assert blocked.returncode != 0 and "lock timeout" in blocked.stderr
+    finally:
+        _, error = process.communicate(input="COMMIT;\n\\q\n", timeout=15)
+        assert process.returncode == 0, error
+    assert json.loads(postgres(f"SET ROLE service_role; {query}")) == {"error": "tenant_admin_required"}
 
 
 def test_postgres_shared_state_cas_and_roles(postgres, tmp_path, monkeypatch):

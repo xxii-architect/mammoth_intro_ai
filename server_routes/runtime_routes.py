@@ -90,6 +90,28 @@ async def runtime_tenant_usage(tenant_id: str):
         return JSONResponse({"status": "error", "error": "Valid authenticated user and tenant UUIDs are required."}, status_code=400)
 
 
+@app.get("/api/runtime/tenant-audit")
+def runtime_tenant_audit(tenant_id: str, limit: int = 50):
+    from mammoth_os.shared_state import StateUnavailable
+    from mammoth_os.tenant_admission import tenant_audit
+
+    headers = {"Cache-Control": "no-store"}
+    if not _AUTH_REQUIRED or os.environ.get("MAMMOTH_TENANT_AUDIT_ENABLED") != "1":
+        return JSONResponse({"status": "error", "error": "Tenant audit is not enabled."},
+                            status_code=503, headers=headers)
+    try:
+        return JSONResponse(tenant_audit(_current_request_user_id(""), tenant_id, limit), headers=headers)
+    except PermissionError as exc:
+        return JSONResponse({"status": "error", "error": str(exc)}, status_code=403, headers=headers)
+    except (ValueError, TypeError, AttributeError):
+        return JSONResponse({"status": "error", "error": "Valid user, tenant and audit limit are required."},
+                            status_code=400, headers=headers)
+    except StateUnavailable:
+        logger.exception("Tenant audit could not be read")
+        return JSONResponse({"status": "error", "error": "Tenant audit is unavailable. No automatic retry was made."},
+                            status_code=503, headers=headers)
+
+
 @app.put("/api/runtime/tenant-usage/policy")
 async def runtime_tenant_usage_policy(body: Dict[str, Any]):
     from mammoth_os.tenant_admission import TenantLedger, TenantPolicyUpdateUnavailable

@@ -46,6 +46,30 @@ additive. Unknown outcomes retain reservations; missing/expired exact prices
 block dollar-capped admission. Estimates are not invoices or complete paid-path
 metering. Configuration/migration is an operator action, not an SDK action.
 
+### Optional tenant audit reads
+
+Python `tenant_audit(tenant_id, limit=50)` matches JavaScript
+`tenantAudit(tenantId, { limit: 50 })`. Both make one read request without
+automatic retries. Limits must be whole numbers from 1 through 100. The backend
+uses your authenticated identity and the explicit tenant argument; a client
+header or supplied user ID never grants access.
+
+This endpoint requires current active owner/admin membership in the requested
+tenant, including for platform administrators. Its `mammoth.tenant-audit.v1`
+response contains `tenant_id`, newest-first `events`, and
+`coverage: recorded_tenant_events_only_not_all_platform_actions`.
+These are existing recorded tenant events, not complete platform activity,
+billing verification, or proof that an unlisted action did not happen.
+An authorized empty result is distinct from an unavailable or denied request.
+
+The endpoint is disabled by default (503). Operators must separately approve
+its database function and enable authenticated access; the SDK never changes
+configuration. Ordinary members, revoked memberships and non-members receive
+403 when enabled; anonymous requests require sign-in. Successful and
+handler-generated error responses use `Cache-Control: no-store`.
+
+### Private runtime usage
+
 Python `runtime_usage()` / JavaScript `runtimeUsage()` reads the private
 `mammoth.runtime-usage.v1` ledger. `set_runtime_token_limit(100000)` /
 `setRuntimeTokenLimit(100000)` sets a UTC daily login-wide admission ceiling;

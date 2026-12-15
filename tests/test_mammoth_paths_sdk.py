@@ -111,6 +111,33 @@ def test_tenant_policy_error_preserves_outcome_without_retry(backend, outcome):
     assert len(backend.requests) == 1
 
 
+def test_tenant_audit_preserves_scope_limits_and_errors_without_retries(backend):
+    snapshot = {"contract": "mammoth.tenant-audit.v1", "tenant_id": "tenant", "events": [],
+                "coverage": "recorded_tenant_events_only_not_all_platform_actions"}
+    backend.route("GET", "/api/runtime/tenant-audit", body=snapshot)
+    client = MammothPaths(backend.url, headers={"X-Mammoth-Tenant-ID": "different-header-tenant"})
+    assert client.tenant_audit("tenant", limit=1) == snapshot
+    assert backend.requests[-1]["path"] == "/api/runtime/tenant-audit?tenant_id=tenant&limit=1"
+    assert client.tenant_audit("tenant") == snapshot
+    assert backend.requests[-1]["path"].endswith("&limit=50")
+    assert client.tenant_audit("tenant", limit=100) == snapshot
+    assert backend.requests[-1]["path"].endswith("&limit=100")
+    count = len(backend.requests)
+    for limit in (True, 0, 101, 1.5, "1", None):
+        with pytest.raises(ValueError):
+            client.tenant_audit("tenant", limit=limit)
+    assert len(backend.requests) == count
+    for status in (403, 503):
+        payload = {"error": "Tenant audit unavailable or denied."}
+        backend.route("GET", "/api/runtime/tenant-audit", status=status, body=payload)
+        with pytest.raises(PathsError) as error:
+            client.tenant_audit("tenant")
+        assert error.value.status == status
+        assert error.value.payload == payload
+        count += 1
+        assert len(backend.requests) == count
+
+
 def test_runtime_usage_and_ceiling_match_wire_contract(backend):
     snapshot = {"contract": "mammoth.runtime-usage.v1", "daily_token_limit": 0}
     backend.route("GET", "/api/runtime/usage", body=snapshot)
