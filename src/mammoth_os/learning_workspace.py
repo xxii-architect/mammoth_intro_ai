@@ -13,6 +13,16 @@ CONTRACT = "mammoth.learning-workspace.v1"
 VIEWS = {"lesson", "tutor", "agents", "curricula"}
 _LOCK = threading.RLock()
 
+ACCOUNT_SESSION_FIELDS = (
+    "status", "topic", "curriculum_topic", "current_exercise", "curriculum", "current_lesson",
+    "curriculum_id", "curriculum_origin", "lesson_id", "lesson_plan", "module_id", "active_module",
+    "last_submission", "assistant_chat_history", "chat_history", "mammoth_chat_history", "resume_packet",
+    "lesson_history", "study_aids", "learner_profile", "learner_model", "learner_context", "learner_storage",
+    "fab_usage_events", "workspace_artifacts", "agent_run_history", "plan_history", "active_plan",
+    "eval_history", "regenerated_exercise", "workspace_epoch", "updated_at",
+)
+LEARNER_CACHE_FIELDS = ("learner_model", "learner_context", "learner_profile", "learner_storage")
+
 
 class WorkspaceStorageError(RuntimeError):
     pass

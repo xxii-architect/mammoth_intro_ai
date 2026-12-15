@@ -72,6 +72,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from mammoth_os.learner_model import build_learner_context, build_lesson_plan, learner_storage_scope, load_learner_model, save_learner_model, set_onboarding_profile, update_learner_model
+from mammoth_os.learning_workspace import ACCOUNT_SESSION_FIELDS as _ACCOUNT_SESSION_KEYS
+from mammoth_os.learning_workspace import LEARNER_CACHE_FIELDS as _LEARNER_CACHE_FIELDS
 from mammoth_os.runtime_contracts import build_observability_run, build_runtime_notice, new_trace_id
 from mammoth_os.rag_retrieval import get_retriever
 from mammoth_os import tutor_delivery
@@ -4673,42 +4675,6 @@ def _export_learning_workspace(state: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
-_ACCOUNT_SESSION_KEYS = (
-    "status",
-    "topic",
-    "curriculum_topic",
-    "current_exercise",
-    "curriculum",
-    "current_lesson",
-    "curriculum_id",
-    "curriculum_origin",
-    "lesson_id",
-    "lesson_plan",
-    "module_id",
-    "active_module",
-    "last_submission",
-    "assistant_chat_history",
-    "chat_history",
-    "mammoth_chat_history",
-    "resume_packet",
-    "lesson_history",
-    "study_aids",
-    "learner_profile",
-    "learner_model",
-    "learner_context",
-    "learner_storage",
-    "fab_usage_events",
-    "workspace_artifacts",
-    "agent_run_history",
-    "plan_history",
-    "active_plan",
-    "eval_history",
-    "regenerated_exercise",
-    "workspace_epoch",
-    "updated_at",
-)
-
-
 def _normalize_account_id(value: Any, *, fallback: str = "default") -> str:
     normalized = re.sub(r"[^a-z0-9]+", "-", str(value or "").strip().lower()).strip("-")
     return normalized or fallback
@@ -4772,7 +4738,6 @@ def _validate_learner_approval(state: Dict[str, Any], guard: Optional[Dict[str, 
         raise HTTPException(status_code=409, detail="This learner approval is unbound or predates an account change or deletion. Request a new approval.")
 
 
-_LEARNER_CACHE_FIELDS = ("learner_model", "learner_context", "learner_profile", "learner_storage")
 _LEARNER_ERASURE_EXCLUDES = [
     "lesson_session_and_recovery", "linked_notes", "uploaded_files", "curriculum_library",
     "other_accounts", "unverified_legacy_models", "lesson_telemetry",
