@@ -232,6 +232,12 @@ export function createPathsClient(options = {}) {
     runtimeUsage: () => json('usage', 'GET', '/runtime/usage'),
     runtimeTenants: () => json('usage', 'GET', '/runtime/tenants'),
     tenantRuntimeUsage: tenantId => json('usage', 'GET', '/runtime/tenant-usage', { query: { tenant_id: tenantId } }),
+    tenantAudit: (tenantId, { limit = 50 } = {}) => {
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+        throw new TypeError('Audit limit must be a whole number between 1 and 100')
+      }
+      return json('usage', 'GET', '/runtime/tenant-audit', { query: { tenant_id: tenantId, limit } })
+    },
     setTenantRuntimeLimits: (tenantId, { dailyTokenLimit, dailyUsdLimitMicros }) => {
       for (const [value, maximum] of [[dailyTokenLimit, 1000000000], [dailyUsdLimitMicros, 1000000000000]]) {
         if (value !== null && (!Number.isSafeInteger(value) || value < 0 || value > maximum)) {

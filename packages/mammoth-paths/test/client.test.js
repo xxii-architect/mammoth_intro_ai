@@ -55,6 +55,35 @@ test('tenant policy errors preserve update outcomes without retries', async () =
   }
 })
 
+test('tenant audit keeps explicit scope, bounded limits and errors without retries', async () => {
+  const body = { contract: 'mammoth.tenant-audit.v1', tenant_id: 'tenant', events: [],
+    coverage: 'recorded_tenant_events_only_not_all_platform_actions' }
+  const { impl, calls } = fakeFetch({ 'GET /api/runtime/tenant-audit': { body } })
+  const client = createPathsClient({ baseUrl: 'https://x.test', fetch: impl,
+    headers: { 'X-Mammoth-Tenant-ID': 'different-header-tenant' } })
+  assert.deepEqual(await client.tenantAudit('tenant', { limit: 1 }), body)
+  let query = new URL(calls.at(-1).url).searchParams
+  assert.equal(query.get('tenant_id'), 'tenant')
+  assert.equal(query.get('limit'), '1')
+  assert.deepEqual(await client.tenantAudit('tenant'), body)
+  query = new URL(calls.at(-1).url).searchParams
+  assert.equal(query.get('limit'), '50')
+  assert.deepEqual(await client.tenantAudit('tenant', { limit: 100 }), body)
+  assert.equal(new URL(calls.at(-1).url).searchParams.get('limit'), '100')
+  const count = calls.length
+  for (const limit of [true, 0, 101, 1.5, '1', null]) {
+    assert.throws(() => client.tenantAudit('tenant', { limit }), TypeError)
+  }
+  assert.equal(calls.length, count)
+  for (const status of [403, 503]) {
+    const payload = { error: 'Tenant audit unavailable or denied.' }
+    const unavailable = fakeFetch({ 'GET /api/runtime/tenant-audit': { status, body: payload } })
+    await assert.rejects(createPathsClient({ baseUrl: 'https://x.test', fetch: unavailable.impl }).tenantAudit('tenant'),
+      error => error instanceof PathsError && error.status === status && error.payload.error === payload.error)
+    assert.equal(unavailable.calls.length, 1)
+  }
+})
+
 test('runtime usage and explicit ceilings use matching wire fields without retries', async () => {
   const body = { contract: 'mammoth.runtime-usage.v1', daily_token_limit: 0 }
   const { impl, calls } = fakeFetch({
