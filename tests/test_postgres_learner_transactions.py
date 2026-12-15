@@ -4,7 +4,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
-from threading import Event
+from threading import Barrier, Event
 
 import pytest
 from test_postgres_learner_bundle import (
@@ -21,6 +21,7 @@ from mammoth_os import learner_model
 from mammoth_os.learning_controls import LearningLimitReached
 from mammoth_os.learning_workspace import workspace_snapshot
 from mammoth_os.postgres import database
+from mammoth_os.postgres_learner_bundle import PostgresLearnerBundle
 from mammoth_os.postgres_learner_transactions import PostgresLearnerTransactions
 from mammoth_os.postgres_learning_controls import PostgresLearningControls
 from mammoth_os.shared_state import StateConflict, StateUnavailable
@@ -228,6 +229,364 @@ def account_transactions(transactions):
     bundle["models"]["other"] = {"mastery": {"retain": 0.9}}
     raw.write(bundle, revision=1)
     return store, raw, bundle
+
+
+def queue_learner_approval(store, kind="atlas_onboard_update", **changes):
+    operation = kind
+    guard, revision = store.read_approval_guard(account="default")
+    target = {"atlas_onboard_update": "atlas/onboarding", "atlas_learner_reset": "atlas/learner",
+              "atlas_session_reset": "atlas/session"}[operation]
+    record = {
+        "id": uuid.uuid4().hex, "task_id": "approval-fixture", "agent_id": "tutor_agent",
+        "operation": operation, "target": target,
+        "payload": {"onboarding": {"experience_level": "advanced", "goals": ["Build safely"]}}
+        if operation == "atlas_onboard_update" else {},
+        "preview": {"target": target}, "requested_by": store.user_id, "trace_id": "",
+        "created_at": "2026-12-14T20:00:00+00:00", "learner_write_guard": guard,
+    }
+    return store.create_learner_approval(
+        revision=revision, account="default", approval_guard=guard, record={**record, **changes})
+
+
+@pytest.mark.parametrize("operation", ["atlas_onboard_update", "atlas_learner_reset", "atlas_session_reset"])
+def test_learner_approval_effect_receipt_audit_and_replay_are_atomic(account_transactions, operation):
+    store, raw, original = account_transactions
+    running = store.begin_operation(revision=2, account="default", route="/fixture")
+    workspace, revision = store.read_workspace(account="default")
+    write_draft(store, workspace, revision, lesson_response="Unsubmitted private answer")
+    before, _ = raw.read()
+    requested = queue_learner_approval(store, operation)
+    queued, revision = raw.read()
+    assert queued["models"] == before["models"] and queued["drafts"] == before["drafts"]
+    assert store.read_learner_approvals() == [requested]
+    result = store.approve_learner_approval(record_id=requested["id"], actor=store.user_id)
+    saved, saved_revision = raw.read()
+    assert saved_revision == revision + 1
+    assert result["approval"]["status"] == "approved" and result["result"]["status"] == "ok"
+    assert [item["action"] for item in saved["state"]["learner_approval_audit"]] == ["requested", "approved"]
+    model = saved["models"]["default"]
+    if operation == "atlas_onboard_update":
+        assert model["onboarding"]["goals"] == ["Build safely"]
+        assert model["mastery"] == original["models"]["default"]["mastery"]
+        assert saved["drafts"] == before["drafts"]
+    else:
+        assert model["mastery"] == {}
+        assert saved["drafts"]["default"]["values"]["lesson_response"] == "Start"
+        assert saved["drafts"]["default"]["revision"] > before["drafts"]["default"]["revision"]
+        assert (saved["state"].get("status") == "reset") == (operation == "atlas_session_reset")
+    assert PostgresLearningControls(store.dsn, store.namespace, store.user_id).is_cancelled(running) == (
+        operation != "atlas_onboard_update")
+    assert store.approve_learner_approval(record_id=requested["id"], actor=store.user_id) == result
+    assert raw.read() == (saved, saved_revision)
+    assert saved["models"]["other"] == original["models"]["other"]
+    assert saved["state"]["extension"] == original["state"]["extension"]
+
+
+def test_learner_approval_scope_payload_and_discard_are_bound(account_transactions):
+    store, raw, _ = account_transactions
+    before = raw.read()
+    for changes in ({"operation": "write_file"}, {"requested_by": "another-owner"},
+                    {"payload": {"onboarding": {}, "command": "ignored"}},
+                    {"payload": {"onboarding": []}}):
+        with pytest.raises(ValueError):
+            queue_learner_approval(store, **changes)
+    assert raw.read() == before
+    requested = queue_learner_approval(store)
+    before = raw.read()
+    with pytest.raises(ValueError):
+        store.approve_learner_approval(record_id=requested["id"], actor="another-owner")
+    for owner in ("different-owner",):
+        other = PostgresLearnerTransactions(store.dsn, store.namespace, owner)
+        with pytest.raises(StateConflict):
+            other.approve_learner_approval(record_id=requested["id"], actor=owner)
+    assert raw.read() == before
+    discarded = store.delete_learner_approval(record_id=requested["id"], actor=store.user_id)
+    assert discarded["approval"]["status"] == "deleted"
+    before = raw.read()
+    with pytest.raises(StateConflict):
+        store.approve_learner_approval(record_id=requested["id"], actor=store.user_id)
+    with pytest.raises(StateConflict):
+        store.delete_learner_approval(record_id=requested["id"], actor=store.user_id)
+    assert raw.read() == before
+
+
+def test_learner_approval_is_invalidated_by_account_roundtrip(account_transactions):
+    store, raw, _ = account_transactions
+    requested = queue_learner_approval(store, "atlas_learner_reset")
+    _, revision = raw.read()
+    revision = store.switch_account(revision=revision, account="default", target="other")
+    store.switch_account(revision=revision, account="other", target="default")
+    before = raw.read()
+    with pytest.raises(StateConflict):
+        store.approve_learner_approval(record_id=requested["id"], actor=store.user_id)
+    assert raw.read() == before
+    assert store.delete_learner_approval(record_id=requested["id"], actor=store.user_id)["status"] == "ok"
+
+
+@pytest.mark.parametrize("change", ["reset", "adaptation", "learning", "metadata", "typed_epoch"])
+def test_learner_approval_cannot_resurrect_stale_private_state(account_transactions, change):
+    store, raw, _ = account_transactions
+    requested = queue_learner_approval(store)
+    if change == "reset":
+        guard, revision = store.read_approval_guard(account="default")
+        store.reset_learner(revision=revision, account="default", approval_guard=guard,
+                            session_reset=False, saved_at="reset")
+    elif change in ("adaptation", "learning"):
+        preview = getattr(store, f"preview_{change}_erasure")(account="default")
+        assert "learner_approval_history" in preview["excludes"]
+        getattr(store, f"confirm_{change}_erasure")(
+            revision=preview["revision"], account="default", preview_token=preview["preview_token"],
+            confirmation="DELETE PRIVATE ADAPTATION" if change == "adaptation" else "DELETE SAVED LEARNING")
+    elif change == "metadata":
+        store.update_account_metadata(revision=raw.read()[1], account="default",
+                                      changes={"tier": "pro"}, action="tier", updated_at="updated")
+    else:
+        bundle, revision = raw.read()
+        bundle["state"]["learning_reset_epoch"] = 0
+        bundle["state"]["learner_approvals"][0]["learner_write_guard"]["fence"]["reset_epoch"] = False
+        raw.write(bundle, revision=revision)
+    before = raw.read()
+    with pytest.raises(StateConflict):
+        store.approve_learner_approval(record_id=requested["id"], actor=store.user_id)
+    assert raw.read() == before
+
+
+@pytest.mark.parametrize("action", ["create", "approve", "delete"])
+def test_learner_approval_database_failure_rolls_back_effect_receipt_audit_and_cancellation(
+        account_transactions, postgres, action):
+    store, raw, _ = account_transactions
+    running = store.begin_operation(revision=2, account="default", route="/fixture")
+    requested = queue_learner_approval(store, "atlas_session_reset") if action != "create" else None
+    before = raw.read()
+    postgres("""
+CREATE FUNCTION public.reject_approval_write() RETURNS trigger LANGUAGE plpgsql
+AS $$ BEGIN RAISE EXCEPTION 'fixture failure'; END $$;
+CREATE TRIGGER reject_approval_write BEFORE UPDATE ON public.mammoth_learner_bundles
+FOR EACH ROW EXECUTE FUNCTION public.reject_approval_write();
+""")
+    try:
+        with pytest.raises(StateUnavailable):
+            if action == "create":
+                queue_learner_approval(store)
+            else:
+                getattr(store, f"{action}_learner_approval")(record_id=requested["id"], actor=store.user_id)
+        assert raw.read() == before
+        assert not PostgresLearningControls(store.dsn, store.namespace, store.user_id).is_cancelled(running)
+    finally:
+        postgres("DROP TRIGGER reject_approval_write ON public.mammoth_learner_bundles; "
+                 "DROP FUNCTION public.reject_approval_write();")
+
+
+@pytest.mark.parametrize("discard", [False, True])
+def test_learner_approval_concurrent_claims_do_not_replay(account_transactions, discard):
+    store, raw, _ = account_transactions
+    requested = queue_learner_approval(store, "atlas_session_reset")
+    _, revision = raw.read()
+    gate = Barrier(2)
+
+    def act(delete):
+        gate.wait(timeout=10)
+        try:
+            method = store.delete_learner_approval if delete else store.approve_learner_approval
+            return method(record_id=requested["id"], actor=store.user_id)
+        except StateConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(act, False)
+        second = pool.submit(act, discard)
+        results = [first.result(timeout=15), second.result(timeout=15)]
+    saved, saved_revision = raw.read()
+    assert saved_revision == revision + 1
+    assert len(saved["state"]["learner_approval_audit"]) == 2
+    if discard:
+        assert sum(result is not None for result in results) == 1
+    else:
+        assert results[0] == results[1] and results[0]["approval"]["status"] == "approved"
+
+
+@pytest.mark.parametrize("corrupt", ["null_model", "wrong_model", "null_draft", "queue", "audit", "payload", "receipt"])
+def test_learner_approval_corruption_fails_without_partial_writes(account_transactions, corrupt):
+    store, raw, _ = account_transactions
+    requested = queue_learner_approval(store, "atlas_session_reset")
+    bundle, revision = raw.read()
+    if corrupt == "null_model":
+        bundle["models"]["default"] = None
+    elif corrupt == "wrong_model":
+        bundle["models"]["default"]["user_id"] = "workspace:another"
+    elif corrupt == "null_draft":
+        bundle["drafts"]["default"] = None
+    elif corrupt == "queue":
+        bundle["state"]["learner_approvals"] = None
+    elif corrupt == "audit":
+        bundle["state"]["learner_approval_audit"] = [{"operation": []}]
+    elif corrupt == "payload":
+        bundle["state"]["learner_approvals"][0]["payload"] = {"unreviewed": True}
+    else:
+        bundle["state"]["learner_approvals"][0]["status"] = "approved"
+    raw.write(bundle, revision=revision)
+    before = raw.read()
+    with pytest.raises(StateUnavailable):
+        store.approve_learner_approval(record_id=requested["id"], actor=store.user_id)
+    assert raw.read() == before
+
+
+def test_learner_approval_copies_requests_and_enforces_exact_owner_namespace(account_transactions):
+    store, raw, original = account_transactions
+    requested = queue_learner_approval(store)
+    requested["payload"]["onboarding"]["goals"] = ["Not reviewed"]
+    for namespace, owner in ((store.namespace, store.user_id.lower()), (store.namespace + "-other", store.user_id)):
+        other_raw = PostgresLearnerBundle(store.dsn, namespace, owner)
+        other_raw.write(deepcopy(original), revision=0)
+        other = PostgresLearnerTransactions(store.dsn, namespace, owner)
+        assert other.read_learner_approvals() == []
+        with pytest.raises(StateConflict):
+            other.approve_learner_approval(record_id=requested["id"], actor=owner)
+        with pytest.raises(StateConflict):
+            other.delete_learner_approval(record_id=requested["id"], actor=owner)
+        assert other_raw.read() == (original, 1)
+    with pytest.raises(StateConflict):
+        queue_learner_approval(store, id=requested["id"])
+    result = store.approve_learner_approval(record_id=requested["id"], actor=store.user_id)
+    assert raw.read()[0]["models"]["default"]["onboarding"]["goals"] == ["Build safely"]
+    result["approval"]["payload"]["onboarding"]["goals"] = ["Also not reviewed"]
+    assert store.read_learner_approvals()[0]["payload"]["onboarding"]["goals"] == ["Build safely"]
+
+
+def test_learner_approval_retention_never_evicts_pending_requests(account_transactions):
+    store, raw, _ = account_transactions
+    requested = queue_learner_approval(store)
+    bundle, revision = raw.read()
+    bundle["state"]["learner_approvals"] = [{**deepcopy(requested), "id": f"pending-{i}"} for i in range(400)]
+    bundle["state"]["learner_approval_audit"] *= 400
+    raw.write(bundle, revision=revision)
+    before = raw.read()
+    with pytest.raises(StateConflict, match="queue is full"):
+        queue_learner_approval(store)
+    assert raw.read() == before
+    store.delete_learner_approval(record_id="pending-0", actor=store.user_id)
+    latest = queue_learner_approval(store)
+    queued = store.read_learner_approvals()
+    assert len(queued) == 400
+    assert {item["id"] for item in queued} == {f"pending-{i}" for i in range(1, 400)} | {latest["id"]}
+    assert len(raw.read()[0]["state"]["learner_approval_audit"]) == 400
+
+
+@pytest.fixture
+def shared_approval_bridge(account_transactions, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import api_server
+
+    store, _, original = account_transactions
+    PostgresLearnerBundle(store.dsn, store.namespace, "Another-admin").write(deepcopy(original), revision=0)
+    monkeypatch.setenv("MAMMOTH_POSTGRES_DSN", store.dsn)
+    monkeypatch.setenv("MAMMOTH_STATE_NAMESPACE", store.namespace)
+    monkeypatch.setattr(api_server, "_AUTH_REQUIRED", True)
+    monkeypatch.setattr(api_server, "_resolve_supabase_user", lambda token: (
+        {"id": token, "email": "", "is_admin": token != "member"}
+        if token in {store.user_id, "Another-admin", "member"} else None))
+    monkeypatch.setattr(api_server, "_completion_ledger", lambda: None)
+    monkeypatch.setattr(api_server, "_load_approvals", api_server._read_shared_learner_approvals)
+    monkeypatch.setattr(api_server, "_approve_record", api_server._approve_shared_learner_record)
+    monkeypatch.setattr(api_server, "_delete_approval_record", api_server._delete_shared_learner_record)
+
+    def reject_local(*args, **kwargs):
+        raise AssertionError("The shared approval bridge must not use local state, tasks or execution.")
+
+    for name in ("_read_json", "_write_json", "_load_atlas_state", "_load_learning_export_state",
+                 "_upsert_task", "_append_activity", "_execute_approval_record"):
+        monkeypatch.setattr(api_server, name, reject_local)
+    user_token = api_server._REQUEST_USER_ID.set(store.user_id)
+    admin_token = api_server._REQUEST_IS_ADMIN.set(True)
+    try:
+        yield api_server, TestClient(api_server.app), {"Authorization": f"Bearer {store.user_id}"}
+    finally:
+        api_server._REQUEST_IS_ADMIN.reset(admin_token)
+        api_server._REQUEST_USER_ID.reset(user_token)
+
+
+def test_shared_approval_api_bridge_binds_owner_and_reviewed_payload(shared_approval_bridge, account_transactions):
+    api, client, headers = shared_approval_bridge
+    store, raw, _ = account_transactions
+    queued = api._create_shared_learner_approval(
+        "atlas_onboard_update",
+        onboarding={"experience_level": "advanced", "goals": ["Reviewed goals"], "user_id": "Another-admin"})
+    approval_id = queued["approval"]["id"]
+    assert queued["preview"]["experience_level"] == "advanced"
+    assert queued["preview"]["account_id"] == "default"
+    assert queued["preview"]["onboarding"]["goals"] == ["Reviewed goals"]
+    assert queued["approval"]["requested_by"] == store.user_id
+    assert client.get("/api/approvals", headers=headers).json() == [queued["approval"]]
+    other_headers = {"Authorization": "Bearer Another-admin"}
+    assert client.get("/api/approvals", headers=other_headers).json() == []
+    assert client.post(f"/api/approvals/{approval_id}/approve", headers=other_headers).status_code == 409
+    assert client.delete(f"/api/approvals/{approval_id}", headers=other_headers).status_code == 409
+    applied = client.post(
+        f"/api/approvals/{approval_id}/approve", headers=headers,
+        json={"user_id": "Another-admin", "operation": "write_file", "payload": {"onboarding": {"goals": ["Not reviewed"]}}})
+    assert applied.status_code == 200, applied.text
+    bundle, revision = raw.read()
+    assert bundle["models"]["default"]["user_id"] == "workspace:default"
+    assert bundle["models"]["default"]["onboarding"]["goals"] == ["Reviewed goals"]
+    assert all(item["actor"] == store.user_id for item in bundle["state"]["learner_approval_audit"])
+    replay = client.post(f"/api/approvals/{approval_id}/approve", headers=headers)
+    assert replay.status_code == 200 and replay.json() == applied.json()
+    assert raw.read() == (bundle, revision)
+
+
+def test_shared_approval_api_bridge_preserves_admin_checks_and_discard(shared_approval_bridge, account_transactions):
+    api, client, headers = shared_approval_bridge
+    _, raw, _ = account_transactions
+    queued = api._create_shared_learner_approval("atlas_session_reset")
+    approval_id = queued["approval"]["id"]
+    before = raw.read()
+    for method, path in (("get", "/api/approvals"), ("post", f"/api/approvals/{approval_id}/approve"),
+                         ("delete", f"/api/approvals/{approval_id}")):
+        assert getattr(client, method)(path, headers={"Authorization": "Bearer member"}).status_code == 403
+        assert getattr(client, method)(path).status_code == 401
+    assert raw.read() == before
+    discarded = client.delete(f"/api/approvals/{approval_id}", headers=headers)
+    assert discarded.status_code == 200 and discarded.json()["approval"]["status"] == "deleted"
+    assert client.post(f"/api/approvals/{approval_id}/approve", headers=headers).status_code == 409
+    assert raw.read()[0]["models"] == before[0]["models"]
+
+
+def test_shared_approval_api_bridge_fails_closed_for_storage_auth_and_bad_requests(
+        shared_approval_bridge, account_transactions, monkeypatch):
+    from fastapi import HTTPException
+
+    api, client, headers = shared_approval_bridge
+    _, raw, _ = account_transactions
+    before = raw.read()
+    for operation, onboarding in (("write_file", None), ("atlas_onboard_update", []), ("atlas_learner_reset", {})):
+        with pytest.raises(HTTPException) as exc:
+            api._create_shared_learner_approval(operation, onboarding=onboarding)
+        assert exc.value.status_code == 400
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "_AUTH_REQUIRED", False)
+        with pytest.raises(HTTPException) as exc:
+            api._create_shared_learner_approval("atlas_learner_reset")
+        assert exc.value.status_code == 503
+    with monkeypatch.context() as patch:
+        patch.setenv("MAMMOTH_STATE_NAMESPACE", "")
+        response = client.get("/api/approvals", headers=headers)
+        assert response.status_code == 503
+        assert "No local fallback" in response.json()["detail"]
+    assert raw.read() == before
+
+
+def test_shared_approval_api_bridge_maps_stale_context_without_execution(shared_approval_bridge, account_transactions):
+    api, client, headers = shared_approval_bridge
+    store, raw, _ = account_transactions
+    queued = api._create_shared_learner_approval("atlas_learner_reset")
+    guard, revision = store.read_approval_guard(account="default")
+    store.reset_learner(revision=revision, account="default", approval_guard=guard,
+                        session_reset=False, saved_at="reset")
+    before = raw.read()
+    response = client.post(f"/api/approvals/{queued['approval']['id']}/approve", headers=headers)
+    assert response.status_code == 409 and "stale" in response.json()["detail"]
+    assert raw.read() == before
 
 
 def test_real_account_roundtrip_preserves_drafts_and_fences_old_requests(account_transactions):
