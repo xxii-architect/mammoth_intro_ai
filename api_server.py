@@ -75,6 +75,8 @@ from mammoth_os.learner_model import build_learner_context, build_lesson_plan, l
 from mammoth_os.learning_workspace import ACCOUNT_SESSION_FIELDS as _ACCOUNT_SESSION_KEYS
 from mammoth_os.learning_workspace import ERASABLE_LEARNING_FIELDS as _ERASABLE_LEARNING_FIELDS
 from mammoth_os.learning_workspace import LEARNER_CACHE_FIELDS as _LEARNER_CACHE_FIELDS
+from mammoth_os.learning_workspace import LEARNER_ERASURE_EXCLUDES as _SHARED_LEARNER_ERASURE_EXCLUDES
+from mammoth_os.learning_workspace import LEARNING_ERASURE_EXCLUDES as _SHARED_LEARNING_ERASURE_EXCLUDES
 from mammoth_os.learning_workspace import WorkspaceStorageError, validate_learner_erasure_records
 from mammoth_os.runtime_contracts import build_observability_run, build_runtime_notice, new_trace_id
 from mammoth_os.rag_retrieval import get_retriever
@@ -4444,10 +4446,7 @@ def _learning_erasure_preview(state):
         "contract": "mammoth.learning-erasure.v1", "account_id": account_id,
         "preview_token": hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=True).encode()).hexdigest(),
         "scope": "active_account_saved_lesson_session_and_recovery",
-        "excludes": ["linked_notes", "uploaded_files", "curriculum_library", "other_accounts",
-                     "learner_model_and_cached_context", "lesson_telemetry", "onboarding",
-                     "mammoth_mind_threads", "artifacts", "plans", "audit_logs",
-                     "usage_records", "provider_records", "backups", "other_tabs_and_downloads"],
+        "excludes": list(_SHARED_LEARNING_ERASURE_EXCLUDES),
     }
 
 
@@ -4725,12 +4724,7 @@ def _validate_learner_approval(state: Dict[str, Any], guard: Optional[Dict[str, 
         raise HTTPException(status_code=409, detail="This learner approval is unbound or predates an account change or deletion. Request a new approval.")
 
 
-_LEARNER_ERASURE_EXCLUDES = [
-    "lesson_session_and_recovery", "linked_notes", "uploaded_files", "curriculum_library",
-    "other_accounts", "unverified_legacy_models", "lesson_telemetry",
-    "mammoth_mind_threads", "artifacts", "plans", "audit_logs", "usage_records",
-    "provider_records", "backups", "other_tabs_and_downloads",
-]
+_LEARNER_ERASURE_EXCLUDES = list(_SHARED_LEARNER_ERASURE_EXCLUDES)
 
 
 def _learner_erasure_preview(state: Dict[str, Any]) -> Dict[str, Any]:
@@ -5149,20 +5143,13 @@ def _normalize_agent_run_history_collection(raw_items: Any) -> List[Dict[str, An
 
 
 def _reset_learner_model_state(user_id: str = "default_user", *, state: Dict[str, Any]) -> Dict[str, Any]:
+    from mammoth_os.learner_model import _reset_model_progress
     from mammoth_os.learning_workspace import _workspace_lock
 
     def reset(*, storage_path: str):
         with _workspace_lock(Path(storage_path) / "atlas_learner_model.json"):
             learner_state = load_learner_model(user_id, storage_path=storage_path)
-            learner_state.update({
-                "mastery": {},
-                "confidence": {},
-                "streak": 0,
-                "attempts": 0,
-                "error_patterns": {},
-                "recent_outcomes": [],
-                "memory_graph": {"nodes": [], "edges": [], "last_updated": None},
-            })
+            _reset_model_progress(learner_state)
             return save_learner_model(learner_state, storage_path=storage_path)
     return _learner_storage_action(reset, user_id, guard_state=state)
 

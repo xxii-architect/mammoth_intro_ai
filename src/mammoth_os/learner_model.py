@@ -91,6 +91,14 @@ def _default_memory_graph() -> Dict[str, Any]:
     return {"nodes": [], "edges": [], "last_updated": None}
 
 
+def _reset_model_progress(state: dict[str, Any]) -> dict[str, Any]:
+    state.update({
+        "mastery": {}, "confidence": {}, "streak": 0, "attempts": 0,
+        "error_patterns": {}, "recent_outcomes": [], "memory_graph": _default_memory_graph(),
+    })
+    return state
+
+
 def _normalize_text_list(value: Any) -> List[str]:
     if value is None:
         return []
@@ -338,6 +346,21 @@ def set_onboarding_profile(
     storage_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     learner_state = load_learner_model(user_id, storage_path=storage_path)
+    _apply_onboarding_profile(learner_state, onboarding)
+    learner_state = save_learner_model(learner_state, storage_path=storage_path)
+    if state is not None:
+        state["learner_model"] = learner_state
+        state["learner_context"] = build_learner_context(learner_state, topic=state.get("topic"))
+        state["learner_profile"] = {
+            "streak": state["learner_context"].get("streak", 0),
+            "attempts": state["learner_context"].get("attempts", 0),
+            "recommended_difficulty": state["learner_context"].get("recommended_difficulty", "beginner"),
+            "preferred_pacing": state["learner_context"].get("preferred_pacing", "gentle"),
+        }
+    return learner_state
+
+
+def _apply_onboarding_profile(learner_state: dict[str, Any], onboarding: dict[str, Any] | None) -> dict[str, Any]:
     onboarding = onboarding if isinstance(onboarding, dict) else {}
     merged = {**_default_onboarding_profile(), **learner_state.get("onboarding", {}), **onboarding}
     merged["experience_level"] = str(merged.get("experience_level") or "unknown").strip().lower() or "unknown"
@@ -354,16 +377,6 @@ def set_onboarding_profile(
     if any(merged.get(key) for key in ("experience_level", "preferred_pacing", "learning_style")):
         merged["completed_at"] = _now_iso()
     learner_state["onboarding"] = merged
-    learner_state = save_learner_model(learner_state, storage_path=storage_path)
-    if state is not None:
-        state["learner_model"] = learner_state
-        state["learner_context"] = build_learner_context(learner_state, topic=state.get("topic"))
-        state["learner_profile"] = {
-            "streak": state["learner_context"].get("streak", 0),
-            "attempts": state["learner_context"].get("attempts", 0),
-            "recommended_difficulty": state["learner_context"].get("recommended_difficulty", "beginner"),
-            "preferred_pacing": state["learner_context"].get("preferred_pacing", "gentle"),
-        }
     return learner_state
 
 
