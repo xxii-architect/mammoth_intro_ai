@@ -737,10 +737,40 @@ client retry, provider execution or crash recovery is added; inspect uncertain
 operations rather than blindly admitting them again. Legacy `controls.begin`
 does not create a learner fence and cannot authorize facade session writes.
 
-Runtime route integration, fenced model/adaptation writes, approval binding,
-full erasure/reset transactions, reviewed fence/control backup and rollback,
-and hosted acceptance remain separate gates. No runtime backend selector,
-production schema or deployment is changed.
+### Experimental fenced adaptation and results (unwired)
+
+`save_adaptation` requires the same current revision, active account and live
+operation fence. It validates model ownership and strict, lossless JSON, then
+changes only the models column and owner revision. Unknown top-level model
+extensions must retain their existing values; changing/removing them requires
+separate review. Other accounts, drafts and state/cache projections are not
+rewritten by this model-only method.
+
+`record_learning_result` computes adaptation with the same pure result helper
+used by the existing local `update_learner_model`; the local storage interface,
+mastery math, history bounds and pacing rules are unchanged. Its new input
+contract requires an explicit boolean `passed` and, when supplied, boolean
+`mastery_evidence`. Coverage-only outcomes retain mastery/confidence scores.
+Callers still own assessment validity and existing comprehension/mastery gates;
+this is not an endpoint for client-authored mastery or model-written readiness.
+
+The result, allowlisted session changes, model and derived model/context/profile/
+storage-scope caches commit together under the owner and operation locks.
+Root and active-session cache projections match; the authenticated backend
+owner determines the storage scope, never a payload user ID. Only state,
+models and the owner revision change; drafts and other accounts remain intact.
+Invalid proposals, stale operations and storage errors do not partially save.
+An absent model may initialize on its first result, but a saved null/corrupt
+model fails explicitly rather than being silently replaced.
+
+These are trusted backend primitives, not idempotent retry APIs. They do not
+finish the operation automatically or authorize replay after an uncertain
+response. No API/SDK route or learner-backend selector uses these methods yet.
+
+Remaining source gates include account creation/metadata, approval binding,
+full erasure/reset transactions, runtime route integration and reviewed
+fence/control backup and rollback. Hosted acceptance remains separate.
+No runtime backend selector, production schema or deployment is changed.
 
 ## Replica boundary and verification
 
