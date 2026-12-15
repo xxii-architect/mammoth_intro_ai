@@ -389,6 +389,8 @@ def test_invalid_account_change_input_cannot_write(account_transactions):
     {"accounts": {"default": {"profile": {"email": []}, "tier": "explorer", "developer_access": False}}},
     {"accounts": {"default": {"profile": {}, "tier": [], "developer_access": False}}},
     {"accounts": {"default": {"profile": {}, "tier": "explorer", "developer_access": 1}}},
+    {"accounts": {"default": {"profile": {}, "tier": "explorer", "developer_access": False, "created_at": 1}}},
+    {"accounts": {"default": {"profile": {}, "tier": "explorer", "developer_access": False, "updated_at": []}}},
 ])
 def test_corrupt_account_state_is_not_normalized_or_partially_changed(account_transactions, changes):
     store, raw, original = account_transactions
@@ -397,9 +399,15 @@ def test_corrupt_account_state_is_not_normalized_or_partially_changed(account_tr
     revision = raw.write(broken, revision=2)
     for action in (
         store.read_active_account,
+        store.read_account_view,
         lambda: store.switch_account(revision=revision, account=broken["state"]["active_account_id"], target="other"),
         lambda: store.delete_account(revision=revision, account=broken["state"]["active_account_id"],
                                      target="other", deleted_at="deleted"),
+        lambda: store.create_account(revision=revision, account=broken["state"]["active_account_id"],
+                                     target="third", profile={"display_name": "Third", "email": "", "organization": ""},
+                                     created_at="created"),
+        lambda: store.update_account_metadata(revision=revision, account=broken["state"]["active_account_id"],
+                                              changes={"tier": "pro"}, action="fixture", updated_at="updated"),
     ):
         with pytest.raises(StateUnavailable):
             action()
@@ -811,3 +819,218 @@ def test_failed_session_publication_preserves_state_and_running_operation(accoun
     snapshot = PostgresLearningControls(store.dsn, store.namespace, store.user_id).snapshot()
     assert snapshot["admitted_requests"] == 1
     assert [(entry["id"], entry["status"]) for entry in snapshot["operations"]] == [(operation, "running")]
+
+
+@pytest.mark.parametrize("activate", [True, False])
+def test_account_creation_is_atomic_scoped_and_fences_old_work(account_transactions, activate):
+    store, raw, original = account_transactions
+    operation = store.begin_operation(revision=2, account="default", route="/fixture")
+    profile = {"display_name": "Third", "email": "", "organization": ""}
+    revision = store.create_account(revision=2, account="default", target="third",
+                                    profile=profile, created_at="fixture-created", activate=activate)
+    after, actual_revision = raw.read()
+    state = after["state"]
+    assert revision == actual_revision == 3
+    assert state["accounts"]["third"] == {
+        "profile": profile, "tier": "explorer", "developer_access": False,
+        "created_at": "fixture-created", "updated_at": "fixture-created",
+        "profile_updated_at": "fixture-created",
+    }
+    assert state["account_sessions"]["third"] == {"status": "no_session", "updated_at": "fixture-created"}
+    assert after["models"] == original["models"] and after["drafts"] == original["drafts"]
+    assert state["account_sessions"]["other"] == original["state"]["account_sessions"]["other"]
+    assert state["extension"] == original["state"]["extension"]
+    assert state["account_collections_epoch"] != original["state"].get("account_collections_epoch")
+    assert state["active_account_id"] == ("third" if activate else "default")
+    controls = PostgresLearningControls(store.dsn, store.namespace, store.user_id)
+    assert controls.is_cancelled(operation) is activate
+    if activate:
+        assert state["learning_account_epoch"] != original["state"]["learning_account_epoch"]
+        assert state["account_sessions"]["default"]["current_exercise"] == original["state"]["current_exercise"]
+        assert all(key not in state for key in ("current_exercise", "learner_model", "learner_context"))
+    else:
+        assert state["learning_account_epoch"] == original["state"]["learning_account_epoch"]
+        assert state["current_exercise"] == original["state"]["current_exercise"]
+        with pytest.raises(StateConflict):
+            store.update_learning_session(revision=revision, account="default", operation_id=operation,
+                                          changes={"topic": "Stale result"})
+    assert raw.read() == (after, revision)
+
+
+def test_account_metadata_updates_preserve_extensions_and_return_private_safe_view(account_transactions):
+    store, raw, original = account_transactions
+    before = deepcopy(original)
+    before["state"]["accounts"]["default"]["profile"]["extension"] = {"private": "retain"}
+    revision = raw.write(before, revision=2)
+    operation = store.begin_operation(revision=revision, account="default", route="/fixture")
+    profile = {"display_name": "Updated", "email": "fixture@example.test", "organization": "Fixture"}
+    changes = {"profile": profile, "tier": "pro", "developer_access": True}
+    revision = store.update_account_metadata(revision=revision, account="default", changes=changes,
+                                             action="fixture_metadata", updated_at="fixture-updated")
+    after, actual_revision = raw.read()
+    state = after["state"]
+    assert revision == actual_revision == 4
+    expected_profile = {**profile, "extension": {"private": "retain"}}
+    assert state["account_profile"] == state["accounts"]["default"]["profile"] == expected_profile
+    for key in ("tier", "developer_access"):
+        assert state[key] == state["accounts"]["default"][key] == changes[key]
+        assert state[key + "_updated_at"] == "fixture-updated"
+    assert state["account_profile_updated_at"] == state["accounts"]["default"]["profile_updated_at"] == "fixture-updated"
+    assert state["accounts"]["default"]["extension"] == before["state"]["accounts"]["default"]["extension"]
+    assert state["accounts"]["other"] == before["state"]["accounts"]["other"]
+    assert state["account_sessions"] == before["state"]["account_sessions"]
+    assert state["learning_account_epoch"] == before["state"]["learning_account_epoch"]
+    assert state["account_collections_epoch"] != before["state"].get("account_collections_epoch")
+    assert state["account_metadata_audit"] == [{
+        "account_id": "default", "action": "fixture_metadata",
+        "fields": ["developer_access", "profile", "tier"], "timestamp": "fixture-updated",
+    }]
+    assert after["models"] == before["models"] and after["drafts"] == before["drafts"]
+    view, view_revision = store.read_account_view()
+    assert view_revision == revision
+    assert set(view) == {"active_account_id", "accounts", "account_sessions"}
+    assert view["active_account_id"] == "default" and view["account_sessions"] == {}
+    assert view["accounts"]["default"]["profile"] == profile
+    assert "extension" not in repr(view) and "learner_" not in repr(view)
+    with pytest.raises(StateConflict):
+        store.update_learning_session(revision=revision, account="default", operation_id=operation,
+                                      changes={"topic": "Stale metadata result"})
+    assert raw.read() == (after, revision)
+
+
+@pytest.mark.parametrize("collection", ["accounts", "account_sessions", "drafts", "models", "learner_erasure"])
+def test_new_account_cannot_reattach_existing_or_retained_private_identity(account_transactions, collection):
+    store, raw, original = account_transactions
+    before = deepcopy(original)
+    if collection in ("drafts", "models"):
+        before[collection]["third"] = None
+    elif collection == "accounts":
+        before["state"][collection]["third"] = deepcopy(before["state"]["accounts"]["other"])
+    elif collection == "learner_erasure":
+        before["state"][collection]["third"] = {"epoch": "c" * 32, "status": "complete"}
+    else:
+        before["state"][collection]["third"] = {"extension": "Retained session"}
+    revision = raw.write(before, revision=2)
+    with pytest.raises(StateConflict, match="review"):
+        store.create_account(revision=revision, account="default", target="third",
+                             profile={"display_name": "Third", "email": "", "organization": ""}, created_at="created")
+    assert raw.read() == (before, revision)
+
+
+def test_account_creation_and_metadata_require_owner_namespace_account_and_revision(account_transactions):
+    store, raw, original = account_transactions
+    calls = [(store, 1, "default"), (store, 2, "other")]
+    for namespace, owner in ((store.namespace, "different-owner"), (store.namespace + "-other", store.user_id)):
+        other = PostgresLearnerTransactions(store.dsn, namespace, owner)
+        with pytest.raises(StateConflict):
+            other.read_account_view()
+        calls.append((other, 2, "default"))
+    for target, revision, account in calls:
+        with pytest.raises(StateConflict):
+            target.create_account(revision=revision, account=account, target="third",
+                                  profile={"display_name": "Third", "email": "", "organization": ""}, created_at="created")
+        with pytest.raises(StateConflict):
+            target.update_account_metadata(revision=revision, account=account, changes={"tier": "pro"},
+                                           action="fixture", updated_at="updated")
+    assert raw.read() == (original, 2)
+
+
+def test_invalid_account_proposals_cannot_write(account_transactions):
+    store, raw, original = account_transactions
+    creation = {"revision": 2, "account": "default", "target": "third",
+                "profile": {"display_name": "Third", "email": "", "organization": ""}, "created_at": "created"}
+    for change in (
+        {"revision": None}, {"revision": True}, {"revision": 0}, {"revision": 2.0},
+        {"target": "Bad/identity"}, {"target": []}, {"profile": None}, {"profile": {}},
+        {"profile": {**creation["profile"], "display_name": "  "}},
+        {"profile": {**creation["profile"], "email": []}},
+        {"profile": {**creation["profile"], "tier": "enterprise"}},
+        {"activate": 1}, {"created_at": ""}, {"created_at": None},
+    ):
+        with pytest.raises(ValueError):
+            store.create_account(**{**creation, **change})
+    metadata = {"revision": 2, "account": "default", "changes": {"tier": "pro"},
+                "action": "fixture", "updated_at": "updated"}
+    for change in (
+        {"revision": None}, {"revision": True}, {"revision": 0}, {"changes": None}, {"changes": {}},
+        {"changes": {"tier": []}}, {"changes": {"tier": "admin"}}, {"changes": {"developer_access": 1}},
+        {"changes": {"profile": {}}}, {"changes": {"profile": {**creation["profile"], "email": []}}},
+        {"changes": {"profile": {**creation["profile"], "user_id": "victim"}}},
+        {"changes": {"user_id": "victim"}}, {"changes": {"account_sessions": {}}},
+        {"action": ""}, {"action": None}, {"updated_at": ""}, {"updated_at": 1},
+    ):
+        with pytest.raises(ValueError):
+            store.update_account_metadata(**{**metadata, **change})
+    assert raw.read() == (original, 2)
+
+
+@pytest.mark.parametrize("history", [None, {}, ["corrupt"]])
+def test_corrupt_metadata_audit_cannot_be_overwritten(account_transactions, history):
+    store, raw, original = account_transactions
+    before = deepcopy(original)
+    before["state"]["account_metadata_audit"] = history
+    revision = raw.write(before, revision=2)
+    with pytest.raises(StateUnavailable, match="audit"):
+        store.update_account_metadata(revision=revision, account="default", changes={"tier": "pro"},
+                                      action="fixture", updated_at="updated")
+    assert raw.read() == (before, revision)
+
+
+def test_metadata_audit_is_bounded_without_exposing_or_changing_retained_entries(account_transactions):
+    store, raw, original = account_transactions
+    before = deepcopy(original)
+    history = [{"extension": index} for index in range(250)]
+    before["state"]["account_metadata_audit"] = history
+    revision = raw.write(before, revision=2)
+    revision = store.update_account_metadata(revision=revision, account="default", changes={"tier": "pro"},
+                                             action="fixture", updated_at="updated")
+    after, _ = raw.read()
+    assert len(after["state"]["account_metadata_audit"]) == 250
+    assert after["state"]["account_metadata_audit"][:-1] == history[1:]
+    assert "account_metadata_audit" not in store.read_account_view()[0]
+
+
+@pytest.mark.parametrize("action", ["create", "metadata"])
+def test_account_writes_roll_back_state_audit_and_cancellation_on_database_error(account_transactions, action):
+    store, raw, original = account_transactions
+    operation = store.begin_operation(revision=2, account="default", route="/fixture")
+    with pytest.raises(StateUnavailable):
+        if action == "create":
+            store.create_account(revision=2, account="default", target="third",
+                                 profile={"display_name": "Third", "email": "", "organization": ""},
+                                 created_at="invalid\x00value")
+        else:
+            store.update_account_metadata(revision=2, account="default", changes={"tier": "pro"},
+                                          action="fixture", updated_at="invalid\x00value")
+    assert raw.read() == (original, 2)
+    assert not PostgresLearningControls(store.dsn, store.namespace, store.user_id).is_cancelled(operation)
+
+
+def test_competing_creation_and_metadata_update_have_one_complete_winner(account_transactions):
+    store, raw, original = account_transactions
+
+    def update(kind):
+        try:
+            if kind == "create":
+                store.create_account(revision=2, account="default", target="third",
+                                     profile={"display_name": "Third", "email": "", "organization": ""}, created_at="created")
+            else:
+                store.update_account_metadata(revision=2, account="default", changes={"tier": "pro"},
+                                              action="fixture", updated_at="updated")
+            return kind
+        except StateConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(update, ("create", "metadata")))
+    assert results.count(None) == 1
+    after, revision = raw.read()
+    assert revision == 3 and after["models"] == original["models"] and after["drafts"] == original["drafts"]
+    if results[0]:
+        assert after["state"]["active_account_id"] == "third"
+        assert after["state"]["accounts"]["default"]["tier"] == "explorer"
+        assert "account_metadata_audit" not in after["state"]
+    else:
+        assert after["state"]["active_account_id"] == "default"
+        assert "third" not in after["state"]["accounts"]
+        assert after["state"]["tier"] == after["state"]["accounts"]["default"]["tier"] == "pro"
