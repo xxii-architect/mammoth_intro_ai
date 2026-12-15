@@ -264,6 +264,221 @@ async function mount(page, component, payloads = {}, { authFailure = false, stal
 
 const ownerPanel = 'components/agent-workspace/OwnerExecutionPanel'
 
+const notification = { id: 'notice-one', title: 'Saved review', body: 'Your review is available.', read: false, type: 'info' }
+const inbox = (notifications = [notification]) => ({ status: 'ok', notifications, unread_count: notifications.filter(n => !n.read).length })
+
+for (const width of [320, 1280]) {
+  test(`Notifications distinguish unavailable from empty and reload at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    let response = { status: 503, body: JSON.stringify({ error: 'Storage unavailable' }) }
+    const errors = await mount(page, 'components/NotificationsDropdown', {
+      '/api/notifications/unread-count': { status: 'ok', unread_count: 0 },
+      '/api/notifications': () => response,
+    })
+    await page.getByRole('button', { name: 'Notifications', exact: true }).click()
+    await expect(page.getByRole('alert')).toContainText('Could not load notifications')
+    await expect(page.getByText("You're all caught up")).toHaveCount(0)
+    for (const invalid of [{}, inbox([{ ...notification, body: { unexpected: 'object' } }])]) {
+      response = invalid
+      await page.getByRole('button', { name: 'Reload notifications' }).click()
+      await expect(page.getByRole('alert')).toContainText('Could not load notifications')
+    }
+    response = inbox()
+    await page.getByRole('button', { name: 'Reload notifications' }).click()
+    await expect(page.getByText('Saved review', { exact: true })).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    const bounds = await page.getByRole('region', { name: 'Notification inbox' }).boundingBox()
+    expect(bounds.x).toBeGreaterThanOrEqual(0)
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width)
+    response = inbox([])
+    await page.getByRole('button', { name: 'Reload notifications' }).click()
+    await expect(page.getByText("You're all caught up")).toBeVisible()
+    expect(errors).toEqual([])
+  })
+}
+
+for (const action of ['Mark read', 'Dismiss', 'Mark all read']) {
+  test(`Notifications ${action} unknown outcome requires read-only recovery`, async ({ page }) => {
+    let notices = [notification]
+    let writes = 0
+    let failReload = false
+    const errors = await mount(page, 'components/NotificationsDropdown', {
+      '/api/notifications/unread-count': { status: 'ok', unread_count: 1 },
+      '/api/notifications': () => failReload
+        ? { status: 503, body: JSON.stringify({ error: 'Storage unavailable' }) } : inbox(notices),
+    })
+    await page.route('**/api/notifications/**', route => {
+      if (route.request().method() === 'GET') return route.fallback()
+      writes++
+      notices = action === 'Dismiss' ? [] : [{ ...notification, read: true }]
+      return route.abort('failed')
+    })
+    await page.getByRole('button', { name: 'Notifications', exact: true }).click()
+    await expect(page.getByText('Saved review', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: action, exact: true }).click()
+    await expect(page.getByRole('alert')).toContainText('Could not confirm the notification update')
+    await expect(page.getByRole('button', { name: 'Dismiss', exact: true })).toBeDisabled()
+    await expect(page.getByRole('button', { name: 'Mark all read', exact: true })).toBeDisabled()
+    expect(writes).toBe(1)
+    failReload = true
+    await page.getByRole('button', { name: 'Reload notifications' }).click()
+    await expect(page.getByRole('alert')).toContainText('Could not load notifications')
+    await expect(page.getByRole('button', { name: 'Dismiss', exact: true })).toBeDisabled()
+    expect(writes).toBe(1)
+    failReload = false
+    await page.getByRole('button', { name: 'Reload notifications' }).click()
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    if (action === 'Dismiss') await expect(page.getByText("You're all caught up")).toBeVisible()
+    else {
+      await expect(page.getByRole('button', { name: 'Mark read', exact: true })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Dismiss', exact: true })).toBeEnabled()
+    }
+    expect(writes).toBe(1)
+    expect(errors).toEqual([])
+  })
+}
+
+test('Notifications confirm successful read, dismiss and all-read updates by reloading', async ({ page }) => {
+  let notices = [notification, { ...notification, id: 'notice-two', title: 'Second review' }]
+  const writes = []
+  const errors = await mount(page, 'components/NotificationsDropdown', {
+    '/api/notifications/unread-count': { status: 'ok', unread_count: 2 },
+    '/api/notifications': () => inbox(notices),
+  })
+  await page.route('**/api/notifications/**', route => {
+    const request = route.request()
+    if (request.method() === 'GET') return route.fallback()
+    const path = new URL(request.url()).pathname
+    writes.push([request.method(), path])
+    if (request.method() === 'PATCH') notices = notices.map(n => n.id === 'notice-one' ? { ...n, read: true } : n)
+    else if (request.method() === 'DELETE') notices = notices.filter(n => n.id !== 'notice-one')
+    else notices = notices.map(n => ({ ...n, read: true }))
+    return route.fulfill({ json: { status: 'ok' } })
+  })
+  const bell = page.getByRole('button', { name: 'Notifications', exact: true })
+  await bell.click()
+  await page.getByRole('button', { name: 'Mark read', exact: true }).first().click()
+  await expect(page.getByRole('button', { name: 'Mark read', exact: true })).toHaveCount(1)
+  await expect(bell).toHaveText('1')
+  await page.getByRole('button', { name: 'Dismiss', exact: true }).first().click()
+  await expect(page.getByText('Saved review', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Second review', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Mark all read', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Mark read', exact: true })).toHaveCount(0)
+  await expect(bell).toHaveText('')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(writes).toEqual([
+    ['PATCH', '/api/notifications/notice-one/read'],
+    ['DELETE', '/api/notifications/notice-one'],
+    ['POST', '/api/notifications/mark-all-read'],
+  ])
+  expect(errors).toEqual([])
+})
+
+for (const response of [{}, { status: 503, body: JSON.stringify({ error: 'Storage unavailable' }) }]) {
+  test(`Notifications show an unknown count for ${response.status || 'malformed'} responses`, async ({ page }) => {
+    const errors = await mount(page, 'components/NotificationsDropdown', {
+      '/api/notifications/unread-count': response,
+      '/api/notifications': inbox([]),
+    })
+    const bell = page.getByRole('button', { name: 'Notifications', exact: true })
+    await expect(bell).toHaveText('!')
+    await expect(bell).toHaveAttribute('title', 'Notifications: unread count unavailable')
+    await bell.click()
+    await expect(page.getByText("You're all caught up")).toBeVisible()
+    await expect(bell).toHaveText('')
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+}
+
+test('Notifications ignore a late count from before the inbox was opened', async ({ page }) => {
+  let release
+  let requested = false
+  const delayed = new Promise(resolve => { release = resolve })
+  const errors = await mount(page, 'components/NotificationsDropdown', {
+    '/api/notifications': inbox(),
+    '/api/notifications/unread-count': { status: 'ok', unread_count: 0 },
+  })
+  await page.route('**/api/notifications/unread-count', async route => {
+    requested = true
+    await delayed
+    await route.fulfill({ json: { status: 'ok', unread_count: 99 } })
+  })
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click()
+  await expect(page.getByText('Saved review', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click()
+  await expect.poll(() => requested).toBe(true)
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click()
+  await expect(page.getByText('Saved review', { exact: true })).toBeVisible()
+  const completed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/notifications/unread-count')
+  release()
+  await completed
+  await page.evaluate(() => new Promise(requestAnimationFrame))
+  await expect(page.getByRole('button', { name: 'Notifications', exact: true })).toHaveText('1')
+  expect(errors).toEqual([])
+})
+
+test('Notifications discard an older list after close and reopen', async ({ page }) => {
+  let release
+  let requested = false
+  const delayed = new Promise(resolve => { release = resolve })
+  const errors = await mount(page, 'components/NotificationsDropdown', {
+    '/api/notifications/unread-count': { status: 'ok', unread_count: 0 },
+    '/api/notifications': inbox([{ ...notification, title: 'Current notification' }]),
+  })
+  await page.route(url => url.pathname === '/api/notifications', async route => {
+    if (requested) return route.fallback()
+    requested = true
+    await delayed
+    await route.fulfill({ json: inbox([{ ...notification, title: 'Obsolete notification' }]) })
+  })
+  const bell = page.getByRole('button', { name: 'Notifications', exact: true })
+  await bell.click()
+  await expect.poll(() => requested).toBe(true)
+  await bell.click()
+  await bell.click()
+  await expect(page.getByText('Current notification', { exact: true })).toBeVisible()
+  const completed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/notifications')
+  release()
+  await completed
+  await page.evaluate(() => new Promise(requestAnimationFrame))
+  await expect(page.getByText('Obsolete notification', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Current notification', { exact: true })).toBeVisible()
+  expect(errors).toEqual([])
+})
+
+test('Notifications clear private state on account switch and ignore the old update', async ({ page }) => {
+  let release
+  let writes = 0
+  const delayed = new Promise(resolve => { release = resolve })
+  let notices = [notification]
+  const errors = await mount(page, 'components/NotificationsDropdown', {
+    '/api/notifications/unread-count': { status: 'ok', unread_count: 1 },
+    '/api/notifications': () => inbox(notices),
+  })
+  await page.route('**/api/notifications/notice-one/read', async route => {
+    writes++
+    await delayed
+    await route.fulfill({ json: { status: 'ok' } })
+  })
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click()
+  await page.getByRole('button', { name: 'Mark read', exact: true }).click()
+  await expect.poll(() => writes).toBe(1)
+  notices = [{ ...notification, id: 'notice-two', title: 'Second account notification' }]
+  await page.evaluate(() => globalThis.switchWorkspaceAccount('other-user'))
+  await expect(page.getByText('Saved review', { exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click()
+  await expect(page.getByText('Second account notification', { exact: true })).toBeVisible()
+  const completed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/notifications/notice-one/read')
+  release()
+  await completed
+  await page.evaluate(() => new Promise(requestAnimationFrame))
+  await expect(page.getByRole('button', { name: 'Mark read', exact: true })).toBeEnabled()
+  expect(writes).toBe(1)
+  expect(errors).toEqual([])
+})
+
 for (const width of [320, 1280]) {
   test(`texture toggle has a stable name and touch target with keyboard operation at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })

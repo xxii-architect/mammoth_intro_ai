@@ -55,6 +55,14 @@ Onboarding, notifications, execution logs and account-deletion requests now use
 the same shared backend. Corrupt records are errors rather than empty resets;
 conflicting edits require reloading. A deletion request is not an erasure
 certificate for backups, provider records or all stored content.
+
+The header notification inbox distinguishes a confirmed empty list from an
+unavailable or invalid response. Use **Reload** to read the latest saved state.
+Read/dismiss updates are not automatically retried: an unconfirmed outcome
+blocks further changes until a successful reload. Switching accounts clears
+the inbox and ignores the previous account's pending responses. Notification
+recovery does not rerun reviews, agents or other paid work.
+
 Generated research DOCX files can optionally live in private shared PostgreSQL
 storage, including both bytes and immutable ownership. Downloads retain owner
 or admin checks across workers. Storage failure leaves the draft readable but

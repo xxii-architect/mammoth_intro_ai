@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Bell, BellDot, CheckCheck, X, ExternalLink } from 'lucide-react'
 import { api } from '../api/client'
+import { useAuth } from '../lib/authContext'
 
 const TYPE_COLORS = {
   system: 'var(--photon)',
@@ -32,21 +33,53 @@ function timeAgo(isoString) {
 }
 
 export default function NotificationsDropdown() {
+  const { user, loading } = useAuth()
+  return loading ? null : <NotificationInbox key={user?.id || 'local'} />
+}
+
+function NotificationInbox() {
   const [open, setOpen] = useState(false)
   const [notifications, setNotifications] = useState([])
-  const [unreadCount, setUnreadCount] = useState(0)
+  const [unreadCount, setUnreadCount] = useState(null)
   const [loading, setLoading] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  const [error, setError] = useState('')
+  const [countError, setCountError] = useState(false)
+  const [updating, setUpdating] = useState(false)
+  const [needsReload, setNeedsReload] = useState(false)
   const ref = useRef(null)
+  const alive = useRef(false)
+  const generation = useRef(0)
+  const pendingUpdate = useRef(false)
+  const blocked = loading || updating || needsReload || !loaded
+
+  useEffect(() => {
+    alive.current = true
+    return () => { alive.current = false; generation.current++ }
+  }, [])
 
   // Poll unread count every 60 seconds
   useEffect(() => {
+    if (open) return
     let mounted = true
+    let request = 0
     const poll = async () => {
+      if (pendingUpdate.current) return
+      const current = ++request
       try {
         const data = await api('/notifications/unread-count')
-        if (mounted) setUnreadCount(data?.unread_count ?? 0)
+        if (data?.status !== 'ok' || !Number.isSafeInteger(data.unread_count) || data.unread_count < 0) {
+          throw new Error('Invalid notification count.')
+        }
+        if (mounted && current === request) {
+          setUnreadCount(data.unread_count)
+          setCountError(false)
+        }
       } catch {
-        // ignore — auth may not be set up in all environments
+        if (mounted && current === request) {
+          setUnreadCount(null)
+          setCountError(true)
+        }
       }
     }
     poll()
@@ -55,20 +88,44 @@ export default function NotificationsDropdown() {
       mounted = false
       clearInterval(interval)
     }
+  }, [open])
+
+  const loadNotifications = useCallback(async () => {
+    const request = ++generation.current
+    setLoading(true)
+    setError('')
+    try {
+      const data = await api('/notifications?limit=30')
+      if (data?.status !== 'ok' || !Array.isArray(data.notifications)
+        || !data.notifications.every(item => item && typeof item.id === 'string' && item.id.length > 0
+          && typeof item.title === 'string' && (item.read === undefined || typeof item.read === 'boolean')
+          && ['body', 'type', 'created_at', 'action_url'].every(key => item[key] == null || typeof item[key] === 'string'))
+        || !Number.isSafeInteger(data.unread_count) || data.unread_count < 0) {
+        throw new Error('Invalid notification list.')
+      }
+      if (!alive.current || request !== generation.current) return
+      setNotifications(data.notifications)
+      setUnreadCount(data.unread_count)
+      setCountError(false)
+      setLoaded(true)
+      setNeedsReload(false)
+    } catch {
+      if (alive.current && request === generation.current) {
+        setError('Could not load notifications. Reload to check the latest state.')
+        setNeedsReload(true)
+        setUnreadCount(null)
+      }
+    } finally {
+      if (alive.current && request === generation.current) setLoading(false)
+    }
   }, [])
 
   // Load full list when opened
   useEffect(() => {
     if (!open) return
-    setLoading(true)
-    api('/notifications?limit=30')
-      .then((data) => {
-        setNotifications(data?.notifications ?? [])
-        setUnreadCount(data?.unread_count ?? 0)
-      })
-      .catch(() => {})
-      .finally(() => setLoading(false))
-  }, [open])
+    loadNotifications()
+    return () => { generation.current++ }
+  }, [open, loadNotifications])
 
   // Close on outside click
   useEffect(() => {
@@ -80,36 +137,40 @@ export default function NotificationsDropdown() {
     return () => document.removeEventListener('mousedown', handler)
   }, [open])
 
-  const markRead = async (id) => {
+  const updateNotification = async (path, method) => {
+    if (blocked || pendingUpdate.current) return
+    pendingUpdate.current = true
+    setUpdating(true)
+    setError('')
     try {
-      await api(`/notifications/${id}/read`, { method: 'PATCH' })
-      setNotifications((prev) => prev.map((n) => n.id === id ? { ...n, read: true } : n))
-      setUnreadCount((c) => Math.max(0, c - 1))
-    } catch { /* ignore */ }
+      const data = await api(path, { method })
+      if (data?.status !== 'ok') throw new Error('Notification update was not confirmed.')
+      if (alive.current) await loadNotifications()
+    } catch {
+      if (alive.current) {
+        generation.current++
+        setLoading(false)
+        setNeedsReload(true)
+        setUnreadCount(null)
+        setError('Could not confirm the notification update. Reload notifications before another change.')
+      }
+    } finally {
+      pendingUpdate.current = false
+      if (alive.current) setUpdating(false)
+    }
   }
 
-  const dismiss = async (id) => {
-    const was = notifications.find((n) => n.id === id)
-    try {
-      await api(`/notifications/${id}`, { method: 'DELETE' })
-      setNotifications((prev) => prev.filter((n) => n.id !== id))
-      setUnreadCount((c) => (was && !was.read) ? Math.max(0, c - 1) : c)
-    } catch { /* ignore */ }
-  }
-
-  const markAllRead = async () => {
-    try {
-      await api('/notifications/mark-all-read', { method: 'POST', body: {} })
-      setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
-      setUnreadCount(0)
-    } catch { /* ignore */ }
-  }
+  const markRead = id => updateNotification(`/notifications/${encodeURIComponent(id)}/read`, 'PATCH')
+  const dismiss = id => updateNotification(`/notifications/${encodeURIComponent(id)}`, 'DELETE')
+  const markAllRead = () => updateNotification('/notifications/mark-all-read', 'POST')
 
   return (
     <div ref={ref} style={{ position: 'relative' }}>
       <button
         onClick={() => setOpen((v) => !v)}
-        title="Notifications"
+        title={countError ? 'Notifications: unread count unavailable' : 'Notifications'}
+        aria-label="Notifications"
+        aria-expanded={open}
         style={{
           position: 'relative',
           display: 'flex',
@@ -125,7 +186,7 @@ export default function NotificationsDropdown() {
         }}
       >
         {unreadCount > 0 ? <BellDot size={16} color="var(--photon)" /> : <Bell size={16} />}
-        {unreadCount > 0 && (
+        {(unreadCount > 0 || countError) && (
           <span
             style={{
               position: 'absolute',
@@ -144,13 +205,15 @@ export default function NotificationsDropdown() {
               padding: '0 3px',
             }}
           >
-            {unreadCount > 99 ? '99+' : unreadCount}
+            {countError ? '!' : unreadCount > 99 ? '99+' : unreadCount}
           </span>
         )}
       </button>
 
       {open && (
         <div
+          role="region"
+          aria-label="Notification inbox"
           style={{
             position: 'absolute',
             top: 'calc(100% + 8px)',
@@ -178,10 +241,15 @@ export default function NotificationsDropdown() {
             <span style={{ fontWeight: 700, fontSize: '0.82rem', color: 'var(--txt-pri)' }}>
               Notifications{unreadCount > 0 && <span style={{ color: 'var(--photon)', marginLeft: 6 }}>({unreadCount} new)</span>}
             </span>
-            {unreadCount > 0 && (
+            <button type="button" onClick={loadNotifications} disabled={loading || updating} title="Reload notifications" aria-label="Reload notifications">
+              Reload
+            </button>
+            {(unreadCount > 0 || notifications.some(n => !n.read)) && (
               <button
                 onClick={markAllRead}
+                disabled={blocked}
                 title="Mark all read"
+                aria-label="Mark all read"
                 style={{
                   background: 'none',
                   border: 'none',
@@ -200,12 +268,17 @@ export default function NotificationsDropdown() {
 
           {/* List */}
           <div style={{ maxHeight: 380, overflowY: 'auto' }}>
+            {(error || countError) && (
+              <p role="alert" style={{ padding: '0 14px', color: 'var(--txt-sec)', fontSize: '0.78rem' }}>
+                {error || 'Unread count unavailable. Reload notifications to check.'}
+              </p>
+            )}
             {loading && (
               <div style={{ padding: '24px 0', textAlign: 'center', color: 'var(--txt-sec)', fontSize: '0.78rem' }}>
                 Loading…
               </div>
             )}
-            {!loading && notifications.length === 0 && (
+            {!loading && loaded && !error && notifications.length === 0 && (
               <div style={{ padding: '32px 0', textAlign: 'center', color: 'var(--txt-sec)', fontSize: '0.78rem' }}>
                 <Bell size={22} style={{ opacity: 0.4, marginBottom: 8, display: 'block', margin: '0 auto 8px' }} />
                 You're all caught up
@@ -221,7 +294,7 @@ export default function NotificationsDropdown() {
                   padding: '11px 14px',
                   borderBottom: '1px solid var(--border)',
                   background: n.read ? 'transparent' : 'rgba(0,149,255, 0.05)',
-                  cursor: n.read ? 'default' : 'pointer',
+                  cursor: n.read || blocked ? 'default' : 'pointer',
                   transition: 'background 0.15s',
                 }}
               >
@@ -243,6 +316,7 @@ export default function NotificationsDropdown() {
                     </p>
                     <button
                       onClick={(e) => { e.stopPropagation(); dismiss(n.id) }}
+                      disabled={blocked}
                       style={{ background: 'none', border: 'none', color: 'var(--txt-mut)', cursor: 'pointer', padding: 0, flexShrink: 0, lineHeight: 1 }}
                       title="Dismiss"
                     >
@@ -253,6 +327,11 @@ export default function NotificationsDropdown() {
                     {n.body}
                   </p>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    {!n.read && (
+                      <button type="button" disabled={blocked} onClick={(event) => { event.stopPropagation(); markRead(n.id) }}>
+                        Mark read
+                      </button>
+                    )}
                     <span
                       style={{
                         fontSize: '0.66rem',
