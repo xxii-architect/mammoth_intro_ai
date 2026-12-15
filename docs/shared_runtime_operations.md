@@ -592,6 +592,33 @@ storage. The SHA-256 checksum is not encryption, a signature, authenticity
 verification or an erasure certificate. Local fixture success does not prove
 hosted backups, writer quiescence, rollback or multi-replica readiness.
 
+## Experimental learner snapshot primitive (unwired)
+
+`mammoth_os.postgres_learner_bundle.PostgresLearnerBundle` and
+`.mammoth/supabase_learner_bundles.sql` provide an isolated-test foundation,
+**not a runtime backend or production migration**. No API route, backend
+selector or existing learner-file reader uses this primitive. Do not apply
+the schema to production or expose raw whole-bundle writes through an endpoint.
+
+The primitive atomically reads/writes `state`, `drafts` and `models` under an
+exact, case-sensitive owner and namespace. Revision `0` means no saved row and
+permits create-only writes; subsequent writes require the exact saved revision.
+Competing writers receive a conflict rather than silently overwriting one
+another. Unknown JSON fields are retained; unsupported/lossy JSON and
+unavailable storage fail explicitly rather than resetting or falling back.
+
+Only a trusted backend caller may choose the authenticated owner. This class
+does not authenticate callers, validate learner-domain records, enforce account
+switching/deletion semantics, or provide an erasure receipt. Those transaction
+and access boundaries remain required before any runtime integration.
+
+Transactions acquire a shared namespace advisory lock, allowing a future
+reviewed migration tool to exclude participating readers/writers with the
+matching exclusive lock. This does not stop existing learner/control writers
+or establish quiescence. Source ownership, complete backups, fresh-target
+restore, hosted acceptance and real rollback remain separate approval gates.
+Only disposable PostgreSQL fixtures apply this schema in the test suite.
+
 ## Replica boundary and verification
 
 This release is **not independent-replica readiness**. Generic JSON RPCs and the
@@ -611,7 +638,7 @@ unknown costs, settlement and completion wiring. Local equivalent:
 $env:PYTHONPATH="$PWD\src"
 $env:MAMMOTH_TEST_POSTGRES_CONTAINER="your-dedicated-test-container"
 $env:MAMMOTH_REQUIRE_POSTGRES_TESTS="1"
-python -m pytest tests\test_shared_state_admission.py tests\test_postgres_run_store.py tests\test_postgres_documents.py tests\test_generated_artifacts.py tests\test_postgres_chat_threads.py -q
+python -m pytest tests\test_shared_state_admission.py tests\test_postgres_run_store.py tests\test_postgres_learner_bundle.py tests\test_postgres_documents.py tests\test_generated_artifacts.py tests\test_postgres_chat_threads.py -q
 ```
 
 The named container must be dedicated test infrastructure. Tests create/drop a
