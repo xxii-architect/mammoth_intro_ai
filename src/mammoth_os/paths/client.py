@@ -373,6 +373,12 @@ class MammothPaths:
     def tenant_runtime_usage(self, tenant_id: str) -> Dict[str, Any]:
         return self._json("usage", "GET", "/runtime/tenant-usage", query={"tenant_id": tenant_id})
 
+    def tenant_audit(self, tenant_id: str, *, limit: int = 50) -> Dict[str, Any]:
+        """Recorded tenant events only; the server enforces owner/admin membership."""
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("Audit limit must be a whole number between 1 and 100.")
+        return self._json("usage", "GET", "/runtime/tenant-audit", query={"tenant_id": tenant_id, "limit": limit})
+
     def set_tenant_runtime_limits(self, tenant_id: str, *, daily_token_limit: Optional[int],
                                   daily_usd_limit_micros: Optional[int]) -> Dict[str, Any]:
         for value, maximum in ((daily_token_limit, 1_000_000_000), (daily_usd_limit_micros, 1_000_000_000_000)):

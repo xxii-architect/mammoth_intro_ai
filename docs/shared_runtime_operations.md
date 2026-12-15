@@ -219,6 +219,36 @@ OpenAI/Ollama text adapters. Embeddings, uninstrumented/custom paid services,
 provider-SDK internal retries, external SDK usage and invoices are not complete
 accounting. Estimated USD is never presented as invoice-verified spend.
 
+## Optional tenant audit read endpoint
+
+`GET /api/runtime/tenant-audit?tenant_id=<uuid>&limit=50` is independently
+disabled by default. After human approval, apply the reviewed updated
+`.mammoth/supabase_tenant_admission.sql` against the existing tenant-auth schema
+and verify its service-role-only function grants in staging. Only then enable
+`MAMMOTH_TENANT_AUDIT_ENABLED=1` through the normal approved deployment process,
+with authentication required. This flag does not enable shared admission,
+shared learner storage, or any other experimental feature.
+
+The function checks active tenant owner/admin membership while holding a
+shared membership-row lock through its read. A concurrent revocation or
+demotion that holds the row lock is resolved before authorization proceeds.
+Platform administrator status alone is not sufficient. This adds an API/RPC
+read boundary; it does not change existing direct-database RLS policies.
+
+Acceptance must verify tenant filtering, current membership and revocation,
+bounded newest-first results (1-100, default 50), SQL reapplication, and honest
+503 errors when storage or response validation fails. The response contract is
+`mammoth.tenant-audit.v1`; its coverage is explicitly
+`recorded_tenant_events_only_not_all_platform_actions`. Only already-recorded
+events are returned; this is not comprehensive audit collection or proof of
+release readiness. Treat returned metadata as private tenant data.
+
+To disable the application read surface, remove the flag or set it to `0` and
+restart through the approved deployment process. That does not delete records,
+revoke privileged database access, or undo the SQL. Database permission
+changes require a separate reviewed operator action. Local fixture tests do
+not certify hosted deployment, provider configuration, or multi-replica safety.
+
 ## Actual-host trusted container acceptance
 
 Dispatch **Owner Container Acceptance** with `target=production`,

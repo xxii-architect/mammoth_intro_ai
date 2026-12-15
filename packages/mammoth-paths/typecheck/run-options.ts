@@ -11,6 +11,13 @@ const client = createPathsClient({ baseUrl: 'https://example.invalid' })
 void client.runtimeUsage()
 void client.runtimeTenants()
 void client.tenantRuntimeUsage('tenant-id')
+void client.tenantAudit('tenant-id')
+void client.tenantAudit('tenant-id', { limit: 1 }).then(audit => {
+  const coverage: 'recorded_tenant_events_only_not_all_platform_actions' = audit.coverage
+  void coverage
+})
+// @ts-expect-error Audit limits must be numbers.
+void client.tenantAudit('tenant-id', { limit: '1' })
 void client.setTenantRuntimeLimits('tenant-id', { dailyTokenLimit: null, dailyUsdLimitMicros: 1000000 })
 // @ts-expect-error Dollar limits use integer microUSD, not strings.
 void client.setTenantRuntimeLimits('tenant-id', { dailyTokenLimit: null, dailyUsdLimitMicros: '1' })
