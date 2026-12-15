@@ -335,6 +335,247 @@ for (const width of [320, 390, 768, 1280]) {
 
 const ownerPanel = 'components/agent-workspace/OwnerExecutionPanel'
 
+async function mountUnifiedSidebar(page, width = 1280, payloads = {}) {
+  await page.setViewportSize({ width, height: 800 })
+  const errors = await mount(page, 'App', {
+    '/api/entitlements': { admin_controls_enabled: true, tier: 'pro' },
+    '/api/buildlog': [], '/api/logsale': [], '/api/notes': [],
+    '/api/approvals': [], '/api/tasks': [], '/api/activity': [],
+    '/api/mammoth/chat/history': { chat_history: [] },
+    '/api/mammoth/chat/threads': { threads: [] },
+    ...payloads,
+  })
+  if (width < 768) await page.getByRole('button', { name: 'Toggle navigation' }).click()
+  await page.getByRole('navigation', { name: 'App navigation' }).getByRole('button', { name: 'Mammoth Mind', exact: true }).click()
+  await expect(page.getByRole('textbox', { name: 'Message MammothOS' })).toBeVisible()
+  return errors
+}
+
+for (const width of [320, 390, 1280]) {
+  test(`unified sidebar preserves chat actions and independent sections at ${width}px`, async ({ page }) => {
+    let threads = Array.from({ length: 30 }, (_, index) => ({ id: `thread-${index}`, title: `Saved topic ${index}`, message_count: 2 }))
+    const errors = await mountUnifiedSidebar(page, width, {
+      '/api/mammoth/chat/threads': request => {
+        if (request.method() === 'POST') {
+          threads = [{ id: 'fresh-thread', title: 'New conversation' }, ...threads]
+          return { thread_id: 'fresh-thread' }
+        }
+        return { threads }
+      },
+      '/api/mammoth/chat/threads/thread-0/history': { chat_history: [{ role: 'user', message: 'Original saved question.' }] },
+      '/api/mammoth/chat/threads/thread-0': request => {
+        if (request.method() === 'PATCH') {
+          const title = request.postDataJSON().title
+          threads = threads.map(thread => thread.id === 'thread-0' ? { ...thread, title } : thread)
+          return { thread_id: 'thread-0', title }
+        }
+        threads = threads.filter(thread => thread.id !== 'thread-0')
+        return { deleted: 'thread-0' }
+      },
+    })
+    const input = page.getByRole('textbox', { name: 'Message MammothOS' })
+    await input.fill('Keep this draft while I browse.')
+    if (width < 768) await page.getByRole('button', { name: 'Toggle navigation' }).click()
+    const sidebar = page.getByLabel('Workspace sidebar', { exact: true })
+    const list = sidebar.getByLabel('Saved chat list', { exact: true })
+    await expect(list.getByRole('button', { name: 'Open chat: Saved topic 0', exact: true })).toBeVisible()
+    await expect(page.getByLabel('Saved chat list', { exact: true })).toHaveCount(1)
+    expect(await list.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true)
+    expect(await sidebar.getByRole('navigation').evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true)
+    const initialHeight = (await list.boundingBox()).height
+    await sidebar.getByRole('button', { name: 'Workspace', exact: true }).click()
+    expect((await list.boundingBox()).height).toBeGreaterThan(initialHeight + 50)
+    await sidebar.getByRole('button', { name: 'Workspace', exact: true }).click()
+    await sidebar.getByRole('button', { name: 'Saved chats', exact: true }).click()
+    await expect(list).toBeHidden()
+    await sidebar.getByRole('button', { name: 'Saved chats', exact: true }).click()
+    for (const button of await list.locator('.chat-thread-row').first().getByRole('button').all()) {
+      const bounds = await button.boundingBox()
+      expect(bounds.width).toBeGreaterThanOrEqual(44)
+      expect(bounds.height).toBeGreaterThanOrEqual(44)
+    }
+    await page.screenshot({ path: test.info().outputPath(`unified-sidebar-${width}.png`) })
+    await list.getByRole('button', { name: 'Open chat: Saved topic 0', exact: true }).click()
+    if (width < 768) await expect(sidebar).toBeHidden()
+    await expect(page.getByText('Original saved question.', { exact: true })).toBeVisible()
+    await expect(input).toHaveValue('Keep this draft while I browse.')
+    if (width < 768) await page.getByRole('button', { name: 'Toggle navigation' }).click()
+    await list.getByRole('button', { name: 'Options for chat: Saved topic 0', exact: true }).click()
+    await list.getByRole('button', { name: 'Rename chat: Saved topic 0', exact: true }).click()
+    await expect(list.getByRole('textbox', { name: 'Chat name' })).toBeFocused()
+    await list.getByRole('textbox', { name: 'Chat name' }).fill('Renamed project')
+    await list.getByRole('button', { name: 'Save chat name' }).click()
+    await expect(list.getByRole('button', { name: 'Options for chat: Renamed project' })).toBeFocused()
+    await sidebar.getByRole('navigation').getByRole('button', { name: 'Notes', exact: true }).click()
+    if (width < 768) await page.getByRole('button', { name: 'Toggle navigation' }).click()
+    await expect(sidebar.getByRole('button', { name: 'Saved chats', exact: true })).toBeHidden()
+    await sidebar.getByRole('navigation').getByRole('button', { name: 'Mammoth Mind', exact: true }).click()
+    await expect(input).toHaveValue('Keep this draft while I browse.')
+    await expect(page.getByText('Original saved question.', { exact: true })).toBeVisible()
+    if (width < 768) await page.getByRole('button', { name: 'Toggle navigation' }).click()
+    await expect(list.getByRole('button', { name: 'Open chat: Renamed project' })).toHaveAttribute('aria-current', 'true')
+    await list.getByRole('button', { name: 'Options for chat: Renamed project' }).click()
+    await list.getByRole('button', { name: 'Delete chat: Renamed project' }).click()
+    await expect(list.getByRole('button', { name: 'Open chat: Renamed project' })).toHaveCount(0)
+    if (width < 768) await sidebar.getByRole('button', { name: 'Close navigation' }).click()
+    await expect(page.getByText('Original saved question.', { exact: true })).toHaveCount(0)
+    await page.getByRole('button', { name: 'New Chat', exact: true }).click()
+    if (width < 768) await page.getByRole('button', { name: 'Toggle navigation' }).click()
+    await expect(list.getByRole('button', { name: 'Open chat: New conversation' })).toHaveAttribute('aria-current', 'true')
+    if (width < 768) {
+      await sidebar.getByRole('button', { name: 'Close navigation' }).focus()
+      await page.keyboard.press('Shift+Tab')
+      expect(await sidebar.evaluate(element => element.contains(document.activeElement))).toBe(true)
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('button', { name: 'Toggle navigation' })).toBeFocused()
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    expect(errors).toEqual([])
+  })
+}
+
+for (const width of [390, 1280]) {
+test(`unified sidebar shows retryable reads and rejects failed history mutations at ${width}px`, async ({ page }) => {
+  let listFailure = true
+  let historyFailure = true
+  let mutationFailure = true
+  const errors = await mountUnifiedSidebar(page, width, {
+    '/api/mammoth/chat/threads/saved/history': () => historyFailure
+      ? { status: 503, body: JSON.stringify({ error: 'History content unavailable' }) }
+      : { chat_history: [{ role: 'user', message: 'Recovered saved content.' }] },
+    '/api/mammoth/chat/threads/saved': request => mutationFailure
+      ? { status: 403, body: JSON.stringify({ error: 'Chat update denied' }) }
+      : request.method() === 'PATCH' ? { thread_id: 'saved', title: request.postDataJSON().title } : { deleted: 'saved' },
+    '/api/mammoth/chat/threads': request => {
+      if (request.method() === 'POST') return { status: 503, body: JSON.stringify({ error: 'Chat creation unavailable' }) }
+      if (listFailure === 'malformed') return { threads: [null] }
+      return listFailure ? { status: 503, body: JSON.stringify({ error: 'History list unavailable' }) }
+        : { threads: [{ id: 'saved', title: 'Saved work' }] }
+    },
+  })
+  if (width < 768) await page.getByRole('button', { name: 'Toggle navigation' }).click()
+  const list = page.getByLabel('Saved chat list', { exact: true })
+  await expect(list.getByRole('alert')).toContainText('History list unavailable')
+  listFailure = 'malformed'
+  await list.getByRole('button', { name: 'Retry saved chats' }).click()
+  await expect(list.getByRole('alert')).toContainText('Saved chats returned an invalid response')
+  listFailure = false
+  await list.getByRole('button', { name: 'Retry saved chats' }).click()
+  await list.getByRole('button', { name: 'Open chat: Saved work' }).click()
+  await expect(page.getByText('History content unavailable', { exact: true })).toBeVisible()
+  historyFailure = false
+  await page.getByRole('button', { name: 'Retry opening chat' }).click()
+  await expect(page.getByText('Recovered saved content.', { exact: true })).toBeVisible()
+  if (width < 768) await page.getByRole('button', { name: 'Toggle navigation' }).click()
+  await list.getByRole('button', { name: 'Options for chat: Saved work' }).click()
+  await list.getByRole('button', { name: 'Rename chat: Saved work' }).click()
+  await list.getByRole('textbox', { name: 'Chat name' }).fill('Not saved yet')
+  await list.getByRole('button', { name: 'Save chat name' }).click()
+  await expect(list.getByRole('alert')).toContainText('Chat update denied')
+  await expect(list.getByRole('textbox', { name: 'Chat name' })).toHaveValue('Not saved yet')
+  await expect(list.getByRole('button', { name: 'Open chat: Saved work' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await list.getByRole('button', { name: 'Delete chat: Saved work' }).click()
+  await expect(list.getByRole('alert')).toContainText('Chat update denied')
+  await expect(list.getByRole('button', { name: 'Open chat: Saved work' })).toHaveAttribute('aria-current', 'true')
+  await expect(page.getByText('Recovered saved content.', { exact: true })).toBeVisible()
+  if (width < 768) await page.getByRole('button', { name: 'Close navigation' }).click()
+  await page.getByRole('button', { name: 'New Chat', exact: true }).click()
+  await expect(page.getByText('Chat creation unavailable', { exact: true })).toBeVisible()
+  await expect(page.getByText('Recovered saved content.', { exact: true })).toBeVisible()
+  mutationFailure = false
+  if (width < 768) await page.getByRole('button', { name: 'Toggle navigation' }).click()
+  await list.getByRole('button', { name: 'Delete chat: Saved work' }).click()
+  await expect(list.getByText('No saved chats yet.', { exact: false })).toBeVisible()
+  await expect(page.getByText('Recovered saved content.', { exact: true })).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+}
+
+test('unified sidebar retains the active conversation when another chat fails to open', async ({ page }) => {
+  const errors = await mountUnifiedSidebar(page, 1280, {
+    '/api/mammoth/chat/threads': { threads: [{ id: 'active', title: 'Active work' }, { id: 'unavailable', title: 'Unavailable work' }] },
+    '/api/mammoth/chat/threads/active/history': { chat_history: [{ role: 'user', message: 'Keep my active conversation.' }] },
+    '/api/mammoth/chat/threads/unavailable/history': { status: 503, body: JSON.stringify({ error: 'This chat is unavailable' }) },
+    '/api/mammoth/chat/threads/unavailable': { deleted: 'unavailable' },
+  })
+  const list = page.getByLabel('Saved chat list', { exact: true })
+  await list.getByRole('button', { name: 'Open chat: Active work' }).click()
+  await expect(page.getByText('Keep my active conversation.', { exact: true })).toBeVisible()
+  await list.getByRole('button', { name: 'Open chat: Unavailable work' }).click()
+  await expect(list.getByRole('alert')).toContainText('This chat is unavailable')
+  await expect(list.getByRole('button', { name: 'Open chat: Active work' })).toHaveAttribute('aria-current', 'true')
+  await expect(list.getByRole('button', { name: 'Open chat: Unavailable work' })).not.toHaveAttribute('aria-current', 'true')
+  await expect(page.getByText('Keep my active conversation.', { exact: true })).toBeVisible()
+  await list.getByRole('button', { name: 'Options for chat: Unavailable work' }).click()
+  await list.getByRole('button', { name: 'Delete chat: Unavailable work' }).click()
+  await expect(page.getByRole('button', { name: 'Retry opening chat' })).toHaveCount(0)
+  await expect(list.getByRole('alert')).toHaveCount(0)
+  await expect(page.getByText('Keep my active conversation.', { exact: true })).toBeVisible()
+  expect(errors).toEqual([])
+})
+
+for (const operation of ['list', 'open', 'rename', 'delete', 'create']) {
+  test(`unified sidebar ignores a delayed ${operation} result after an account switch`, async ({ page }) => {
+    let switched = false
+    const oldRunReads = []
+    page.on('request', request => { if (request.url().includes('private-old-run')) oldRunReads.push(request.url()) })
+    const errors = await mountUnifiedSidebar(page, 1280, {
+      '/api/mammoth/chat/threads': () => ({ threads: [{ id: switched ? 'new-owner' : 'old-owner', title: switched ? 'New owner chat' : 'Old owner chat' }] }),
+    })
+    const list = page.getByLabel('Saved chat list', { exact: true })
+    await expect(list.getByRole('button', { name: 'Open chat: Old owner chat' })).toBeVisible()
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    let started = false
+    const target = operation === 'list' || operation === 'create' ? '**/api/mammoth/chat/threads'
+      : operation === 'open' ? '**/api/mammoth/chat/threads/old-owner/history' : '**/api/mammoth/chat/threads/old-owner'
+    await page.route(target, async route => {
+      if (started || switched) return route.fallback()
+      started = true
+      await gate
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify(
+        operation === 'list' ? { threads: [{ id: 'late-old', title: 'Late old owner chat' }] }
+          : operation === 'open' ? { chat_history: [{ role: 'assistant', message: 'Late private old owner message.',
+            run: { id: 'private-old-run', recursive: true, status: 'running' } }] }
+          : operation === 'create' ? { thread_id: 'late-old' }
+          : operation === 'rename' ? { thread_id: 'old-owner', title: 'Late old owner rename' }
+          : { deleted: 'old-owner' },
+      ) })
+    })
+    if (operation === 'list') {
+      await page.getByRole('navigation', { name: 'App navigation' }).getByRole('button', { name: 'Notes', exact: true }).click()
+      await page.getByRole('navigation', { name: 'App navigation' }).getByRole('button', { name: 'Mammoth Mind', exact: true }).click()
+    } else if (operation === 'open') {
+      await list.getByRole('button', { name: 'Open chat: Old owner chat' }).click()
+    } else if (operation === 'create') {
+      await page.getByRole('button', { name: 'New Chat', exact: true }).click()
+    } else {
+      await list.getByRole('button', { name: 'Options for chat: Old owner chat' }).click()
+      if (operation === 'rename') {
+        await list.getByRole('button', { name: 'Rename chat: Old owner chat' }).click()
+        await list.getByRole('textbox', { name: 'Chat name' }).fill('Late old owner rename')
+        await list.getByRole('button', { name: 'Save chat name' }).click()
+      } else await list.getByRole('button', { name: 'Delete chat: Old owner chat' }).click()
+    }
+    await expect.poll(() => started).toBe(true)
+    switched = true
+    await page.evaluate(() => globalThis.switchWorkspaceAccount('another-reader'))
+    await expect(list.getByRole('button', { name: 'Open chat: New owner chat' })).toBeVisible()
+    const response = page.waitForResponse(result => result.url().includes('/mammoth/chat/threads') && result.request().method() === (operation === 'rename' ? 'PATCH' : operation === 'delete' ? 'DELETE' : operation === 'create' ? 'POST' : 'GET'))
+    release()
+    await (await response).finished()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(list.getByRole('button', { name: 'Open chat: New owner chat' })).toBeVisible()
+    await expect(page.getByText('Late private old owner message.', { exact: true })).toHaveCount(0)
+    await expect(page.getByText('Late old owner rename', { exact: true })).toHaveCount(0)
+    await expect(page.getByText('Late old owner chat', { exact: true })).toHaveCount(0)
+    expect(await list.getByRole('button', { name: /Open chat:/ }).count()).toBe(1)
+    expect(oldRunReads).toEqual([])
+    expect(errors).toEqual([])
+  })
+}
+
 const notification = { id: 'notice-one', title: 'Saved review', body: 'Your review is available.', read: false, type: 'info' }
 const inbox = (notifications = [notification]) => ({ status: 'ok', notifications, unread_count: notifications.filter(n => !n.read).length })
 

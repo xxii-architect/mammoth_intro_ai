@@ -17,7 +17,7 @@ import FileAttachmentPanel from '../components/FileAttachmentPanel'
 import { TrustBadgeRow } from '../components/TrustSurfaces'
 import RepoSourcesPanel from '../components/RepoSourcesPanel'
 import MessageRating, { isRateable, messageFeedbackKey } from '../components/MessageRating'
-import { WorkspaceHeaderActions } from '../components/WorkspaceChrome'
+import { WorkspaceHeaderActions, WorkspaceSidebarContent, useWorkspaceSidebar } from '../components/WorkspaceChrome'
 
 const TASK_CARD_STORAGE_KEY = 'mammoth_chat_task_cards_v1'
 
@@ -592,6 +592,10 @@ export default function ChatPage({ setPage }) {
   const [activeRepoValue, setActiveRepoValue] = usePageMemory('chat:repo', '')
   const [activeThreadId, setActiveThreadId] = usePageMemory('chat:thread', null)
   const [threadSidebarOpen, setThreadSidebarOpen] = useState(false)
+  const workspaceSidebar = useWorkspaceSidebar()
+  const [threadAction, setThreadAction] = useState('')
+  const [threadFailure, setThreadFailure] = useState(null)
+  const threadOperationRef = useRef(0)
   const [attachedFiles, setAttachedFiles] = usePageMemory('chat:attachments', [])
   const [successToast, setSuccessToast] = useState(null)
   const [agentMode, setAgentMode] = useState(() => safeStorageGet('mammoth_mind_agent_mode', '1') !== '0')
@@ -611,6 +615,8 @@ export default function ChatPage({ setPage }) {
   const { user } = useAuth()
   const scopeUserId = user?.id || 'local'
   const [ratings, setRatings] = useState({})
+
+  useEffect(() => () => { threadOperationRef.current += 1 }, [scopeUserId])
 
   useEffect(() => { setAttachedFiles([]) }, [scopeUserId])
 
@@ -1087,7 +1093,7 @@ export default function ChatPage({ setPage }) {
 
   const send = async (override, overrideAgentId = null) => {
     const message = (override || input).trim()
-    if (!message || busy) return
+    if (!message || busy || threadAction) return
     const slash = parseSlashCommand(message)
     if (slash) {
       setError('')
@@ -1293,70 +1299,103 @@ export default function ChatPage({ setPage }) {
     }
   }
 
-  const createThread = async (title = '') => {
-    try {
-      const data = await authorizedFetch('/mammoth/chat/threads', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: title || 'New conversation', agent_id: agentId }),
-      })
-      const json = await data.json()
-      if (json?.thread_id) {
-        historyLoadRef.current += 1
-        setActiveThreadId(json.thread_id)
-        setHistory([])
-        setThoughtSteps([])
-        setMeta(null)
-        setError('')
-        setExpandedThoughtIndex(-1)
-        setAttachedFiles([])
-        safeStorageRemove(`mammoth_chat_history:${scopeUserId}`)
-        // Refresh sidebar
-        threadSidebarRef.current?.reload?.()
-      }
-    } catch { /* no-op */ }
-  }
-
-  const selectThread = async (threadId) => {
-    if (!threadId) return
-    const loadId = ++historyLoadRef.current
+  const resetThreadView = (threadId, messages = []) => {
     setActiveThreadId(threadId)
-    setError('')
-    setThoughtSteps([])
-    setMeta(null)
-    setAttachedFiles([])
-    try {
-      const data = await api(`/mammoth/chat/threads/${threadId}/history`)
-      const msgs = Array.isArray(data?.chat_history) ? data.chat_history : []
-      const restored = await restoreRecursiveEntries(msgs)
-      if (loadId !== historyLoadRef.current) return
-      setHistory(restored)
-      const lastAssistant = [...msgs].reverse().find(e => e.role === 'assistant')
-      if (lastAssistant?.thought_steps) setThoughtSteps(lastAssistant.thought_steps)
-    } catch (error) {
-      setError(error instanceof Error ? error.message : 'Saved chat history is temporarily unavailable.')
-    }
-  }
-
-  const clearLocalView = async () => {
-    try {
-      await authorizedFetch('/mammoth/chat/history', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' }
-      })
-
-    } catch (e) {
-      console.warn('Failed to clear chat history on backend:', e)
-    }
-    safeStorageRemove(`mammoth_chat_history:${scopeUserId}`)
-    setHistory([])
-    setThoughtSteps([])
+    setHistory(messages)
+    setHistoryReady(true)
+    setThoughtSteps([...messages].reverse().find(entry => entry.role === 'assistant')?.thought_steps || [])
     setMeta(null)
     setError('')
     setExpandedThoughtIndex(-1)
     setAttachedFiles([])
-    // Create a new thread for the fresh start
-    await createThread()
+    setThreadFailure(null)
+  }
+
+  const createThread = async (title = '') => {
+    const operation = ++threadOperationRef.current
+    historyLoadRef.current += 1
+    setThreadAction('Creating chat...')
+    setThreadFailure(null)
+    setError('')
+    try {
+      const data = await api('/mammoth/chat/threads', {
+        method: 'POST',
+        body: { title: title || 'New conversation', agent_id: agentId },
+      })
+      if (typeof data?.thread_id !== 'string' || !data.thread_id.trim()) throw new Error('Could not confirm the new chat. Reload saved chats before trying again.')
+      if (operation !== threadOperationRef.current) return
+      resetThreadView(data.thread_id)
+      safeStorageRemove(`mammoth_chat_history:${scopeUserId}`)
+      threadSidebarRef.current?.reload?.()
+    } catch (failure) {
+      if (operation === threadOperationRef.current) {
+        setError(failure instanceof Error ? failure.message : 'Could not create a chat. Reload saved chats before trying again.')
+      }
+    } finally {
+      if (operation === threadOperationRef.current) setThreadAction('')
+    }
+  }
+
+  const selectThread = async (threadId) => {
+    const operation = ++threadOperationRef.current
+    const loadId = ++historyLoadRef.current
+    setThreadFailure(null)
+    setError('')
+    if (!threadId) {
+      resetThreadView(null)
+      setThreadAction('')
+      return
+    }
+    setThreadAction('Opening saved chat...')
+    try {
+      const data = await api(`/mammoth/chat/threads/${encodeURIComponent(threadId)}/history`)
+      if (!Array.isArray(data?.chat_history)) throw new Error('Saved chat returned an invalid response. Please retry.')
+      if (operation !== threadOperationRef.current || loadId !== historyLoadRef.current) return
+      const msgs = data.chat_history
+      const restored = await restoreRecursiveEntries(msgs)
+      if (operation !== threadOperationRef.current || loadId !== historyLoadRef.current) return
+      resetThreadView(threadId, restored)
+      workspaceSidebar?.close()
+    } catch (failure) {
+      if (operation === threadOperationRef.current) {
+        setError(failure instanceof Error ? failure.message : 'Saved chat history is temporarily unavailable.')
+        setThreadFailure(threadId)
+      }
+    } finally {
+      if (operation === threadOperationRef.current) setThreadAction('')
+    }
+  }
+
+  const handleThreadDeleted = threadId => {
+    if (activeThreadId === threadId) selectThread(null)
+    else if (threadFailure === threadId) {
+      setThreadFailure(null)
+      setError('')
+    }
+  }
+
+  const clearLocalView = async () => {
+    const operation = ++threadOperationRef.current
+    historyLoadRef.current += 1
+    setThreadAction('Deleting chat history...')
+    setThreadFailure(null)
+    setError('')
+    try {
+      await api('/mammoth/chat/history', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' }
+      })
+      if (operation !== threadOperationRef.current) return
+      safeStorageRemove(`mammoth_chat_history:${scopeUserId}`)
+      resetThreadView(null)
+      await createThread()
+    } catch (failure) {
+      if (operation === threadOperationRef.current) {
+        setError(failure instanceof Error ? failure.message : 'Could not delete chat history. Please retry.')
+      }
+    } finally {
+      if (operation === threadOperationRef.current) setThreadAction('')
+    }
   }
 
   const dispatchQuickAction = (action) => {
@@ -1415,14 +1454,22 @@ export default function ChatPage({ setPage }) {
       {/* Main layout: [thread sidebar] [chat] [right rail] */}
       <div style={{ display: 'flex', flex: 1, minHeight: 0, gap: 14 }}>
         {/* Thread history sidebar */}
-        {threadSidebarOpen && (
+        {workspaceSidebar ? (
+          <WorkspaceSidebarContent>
+            <ChatThreadSidebar key={scopeUserId} ref={threadSidebarRef} activeThreadId={activeThreadId}
+              onSelectThread={selectThread} onDeleteThread={handleThreadDeleted} scopeUserId={scopeUserId} disabled={busy || streaming || Boolean(threadAction)}
+              selectionError={workspaceSidebar.visible && threadFailure ? error : ''}
+              onRetrySelection={() => selectThread(threadFailure)} status={workspaceSidebar.visible ? threadAction : ''} />
+          </WorkspaceSidebarContent>
+        ) : threadSidebarOpen && (
           <div style={{ width: 220, flexShrink: 0, borderRadius: 14, overflow: 'hidden', border: '1px solid var(--border)' }}>
             <ChatThreadSidebar
               ref={threadSidebarRef}
               activeThreadId={activeThreadId}
               onSelectThread={selectThread}
-              onNewThread={createThread}
+              onDeleteThread={handleThreadDeleted}
               scopeUserId={scopeUserId}
+              disabled={busy || streaming || Boolean(threadAction)}
             />
           </div>
         )}
@@ -1433,6 +1480,7 @@ export default function ChatPage({ setPage }) {
               <button
                 type="button"
                 onClick={() => createThread()}
+                disabled={busy || streaming || Boolean(threadAction)}
                 aria-label="New Chat"
                 title="New Chat — start a fresh thread (saved chats stay in history)"
                 style={{ display: 'flex', alignItems: 'center', gap: 6, height: 36, padding: isMobile ? '0 10px' : '0 11px', borderRadius: 8, border: '1px solid rgba(var(--mm-color-system-rgb),0.35)', background: 'var(--mm-color-system-soft)', color: 'var(--photon)', cursor: 'pointer', fontSize: '0.76rem', fontWeight: 600 }}
@@ -1504,11 +1552,11 @@ export default function ChatPage({ setPage }) {
                     <button
                       type="button"
                       aria-label="Toggle chat history sidebar"
-                      aria-pressed={threadSidebarOpen}
-                      onClick={() => { closeChatOptions(); setThreadSidebarOpen(value => !value) }}
+                      aria-pressed={workspaceSidebar ? workspaceSidebar.visible : threadSidebarOpen}
+                      onClick={() => { closeChatOptions(); if (workspaceSidebar) workspaceSidebar.toggle(); else setThreadSidebarOpen(value => !value) }}
                       style={MENU_ITEM}
                     >
-                      <PanelLeft size={14} /> {threadSidebarOpen ? 'Hide saved chats' : 'Show saved chats'}
+                      <PanelLeft size={14} /> {(workspaceSidebar ? workspaceSidebar.visible : threadSidebarOpen) ? 'Hide saved chats' : 'Show saved chats'}
                     </button>
                     {agentMode && ['assistant', 'reasoning_agent', 'research_agent', 'coding_agent'].includes(agentId) && (
                       <button
@@ -1539,6 +1587,7 @@ export default function ChatPage({ setPage }) {
                       <button
                         type="button"
                         onClick={() => { closeChatOptions(); clearLocalView() }}
+                        disabled={busy || streaming || Boolean(threadAction)}
                         title="Delete Chat — permanently clear all messages"
                         style={{ ...MENU_ITEM, color: '#f87171' }}
                       >
@@ -1588,7 +1637,9 @@ export default function ChatPage({ setPage }) {
             <p aria-label="Conversation mode" style={{ margin: '0 4px 6px', fontSize: '0.7rem', color: 'var(--txt-mut)' }}>
               {selectedAgent.label} · {agentMode ? 'Tools on' : 'Direct chat'}
             </p>
-            {error && <div style={{ marginBottom: 8, color: '#f87171', fontSize: '0.78rem' }}>{error}</div>}
+            {error && !(workspaceSidebar?.visible && threadFailure) && <div style={{ marginBottom: 8, color: '#f87171', fontSize: '0.78rem' }}>{error}</div>}
+            {threadAction && !workspaceSidebar?.visible && <p role="status" style={{ fontSize: '0.78rem', color: 'var(--txt-mut)' }}>{threadAction}</p>}
+            {threadFailure && !workspaceSidebar?.visible && <button type="button" className="chat-thread-action" disabled={Boolean(threadAction)} onClick={() => selectThread(threadFailure)}>Retry opening chat</button>}
             <div ref={templatesRef} aria-label="Message composer" style={{ position: 'relative', minWidth: 0 }}>
               {quickActionsOpen && (
                 <div
@@ -1665,6 +1716,7 @@ export default function ChatPage({ setPage }) {
                   <button
                     type="button"
                     onClick={() => send()}
+                    disabled={Boolean(threadAction)}
                     className="primary-action"
                     style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, height: 34, padding: '0 14px', borderRadius: 10, border: 'none', background: 'var(--mm-color-action-primary)', color: '#050608', fontWeight: 700, fontSize: '0.84rem', cursor: 'pointer' }}
                   >

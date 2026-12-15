@@ -777,6 +777,11 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 768)
   const isMobile = useIsMobile()
   const compactHeader = useIsMobile('(max-width: 1199px)')
+  const [sidebarHost, setSidebarHost] = useState(null)
+  const [navigationExpanded, setNavigationExpanded] = useState(true)
+  const [historyExpanded, setHistoryExpanded] = useState(true)
+  const sidebarRef = useRef(null)
+  const navigationTriggerRef = useRef(null)
   const [adminAccess, setAdminAccess] = useState(null)
   const [entitlements, setEntitlements] = useState(null)
   const [backendWarning, setBackendWarning] = useState('')
@@ -794,6 +799,36 @@ export default function App() {
   const visibleNav = compactNavSections(NAV)
 
   useEffect(() => { setSidebarOpen(!isMobile) }, [isMobile])
+
+  useEffect(() => {
+    if (!isMobile || !sidebarOpen) return undefined
+    const drawer = sidebarRef.current
+    drawer?.querySelector('button')?.focus()
+    const onKeyDown = event => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setSidebarOpen(false)
+      }
+      if (event.key === 'Tab') {
+        const controls = [...drawer.querySelectorAll('button, input, select, [tabindex="0"]')]
+          .filter(control => !control.disabled && control.getClientRects().length)
+        const first = controls[0]
+        const last = controls[controls.length - 1]
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault()
+          last?.focus()
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault()
+          first?.focus()
+        }
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      navigationTriggerRef.current?.focus()
+    }
+  }, [isMobile, sidebarOpen])
 
   useEffect(() => {
     if (onboardingLoading) return
@@ -916,29 +951,43 @@ export default function App() {
       {/* Mobile sidebar overlay backdrop */}
       {isMobile && sidebarOpen && (
         <div
+          aria-hidden="true"
           onClick={() => setSidebarOpen(false)}
           style={{ position: 'fixed', inset: 0, zIndex: 998, background: 'rgba(0,0,0,0.55)' }}
         />
       )}
       {/* Sidebar */}
-      <div style={{
+      <aside ref={sidebarRef} aria-label="Workspace sidebar"
+        role={isMobile && sidebarOpen ? 'dialog' : undefined}
+        aria-modal={isMobile && sidebarOpen ? true : undefined}
+        aria-hidden={!sidebarOpen}
+        inert={sidebarOpen ? undefined : ''}
+        className="workspace-sidebar"
+        style={{
         width: sidebarOpen ? 220 : 0,
         minWidth: sidebarOpen ? 220 : 0,
+        visibility: sidebarOpen ? 'visible' : 'hidden',
         transition: 'width 0.2s, min-width 0.2s',
         overflow: 'hidden',
         background: 'var(--card)',
-        borderRight: '1px solid rgba(255,255,255,0.06)',
+        borderRight: sidebarOpen ? '1px solid rgba(255,255,255,0.06)' : 'none',
         display: 'flex', flexDirection: 'column',
         ...(isMobile && sidebarOpen ? { position: 'fixed', top: 0, left: 0, height: '100dvh', zIndex: 999 } : {}),
       }}>
         <div style={{ padding: '14px 16px 10px', borderBottom: '1px solid rgba(255,255,255,0.06)', display: 'flex', alignItems: 'center', gap: 8 }}>
           <LogoMark src={BRANDING.headerLogo} alt="MammothOS logo" fallback="🐘" size={30} />
           <span style={{ fontWeight: 700, fontSize: '0.88rem', color: 'var(--txt-pri)', letterSpacing: '0.04em' }}>MammothOS</span>
+          {isMobile && <button type="button" className="workspace-sidebar-close" aria-label="Close navigation" onClick={() => setSidebarOpen(false)}>×</button>}
         </div>
 
-        <nav style={{ flex: 1, overflowY: 'auto', padding: '8px 0' }}>
+        <section className="workspace-sidebar-section" style={{ flex: navigationExpanded ? 1 : '0 0 auto' }}>
+        <button type="button" className="workspace-sidebar-heading" aria-expanded={navigationExpanded} aria-controls="workspace-navigation" onClick={() => setNavigationExpanded(value => !value)}>
+          Workspace <span aria-hidden="true">{navigationExpanded ? '−' : '+'}</span>
+        </button>
+        <nav id="workspace-navigation" aria-label="App navigation" hidden={!navigationExpanded} style={{ flex: 1, overflowY: 'auto', padding: '0 0 8px' }}>
           {visibleNav.map((item, i) => {
             if (item.section) {
+              if (item.section === 'Workspace') return null
               return (
                 <p key={i} style={{ margin: '14px 16px 4px', fontSize: '0.6rem', fontWeight: 700, letterSpacing: '0.12em', textTransform: 'uppercase', color: 'var(--txt-mut)' }}>
                   {item.section}
@@ -967,6 +1016,13 @@ export default function App() {
             )
           })}
         </nav>
+        </section>
+        <section hidden={page !== 'chat' || Boolean(gate)} className="workspace-sidebar-section workspace-history-section" style={{ flex: historyExpanded ? 1 : '0 0 auto' }}>
+          <button type="button" className="workspace-sidebar-heading" aria-expanded={historyExpanded} aria-controls="workspace-chat-history" onClick={() => setHistoryExpanded(value => !value)}>
+            Saved chats <span aria-hidden="true">{historyExpanded ? '−' : '+'}</span>
+          </button>
+          <div id="workspace-chat-history" className="workspace-history-host" ref={setSidebarHost} hidden={!historyExpanded} />
+        </section>
 
         <div style={{ padding: '10px 12px', borderTop: '1px solid rgba(255,255,255,0.06)', display: 'flex', flexDirection: 'column', gap: 8 }}>
           {/* Signed-in user identity */}
@@ -991,15 +1047,25 @@ export default function App() {
             </button>
           )}
         </div>
-      </div>
+      </aside>
 
       {/* Main Content */}
-      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <div inert={isMobile && sidebarOpen ? '' : undefined} style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         <WorkspaceChrome
           key={user?.id || 'local'}
           title={NAV.find(n => n.id === page)?.label || 'MammothOS'}
+          sidebar={{
+            host: sidebarHost,
+            visible: sidebarOpen && historyExpanded,
+            toggle: () => {
+              if (sidebarOpen && historyExpanded) setHistoryExpanded(false)
+              else { setHistoryExpanded(true); setSidebarOpen(true) }
+            },
+            close: () => { if (isMobile) setSidebarOpen(false) },
+          }}
           navigation={
             <button
+              ref={navigationTriggerRef}
               type="button"
               className="workspace-header-toggle"
               onClick={() => setSidebarOpen(!sidebarOpen)}
