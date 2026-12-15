@@ -23,6 +23,18 @@ ACCOUNT_SESSION_FIELDS = (
     "eval_history", "regenerated_exercise", "workspace_epoch", "updated_at",
 )
 LEARNER_CACHE_FIELDS = ("learner_model", "learner_context", "learner_profile", "learner_storage")
+LEARNER_ERASURE_EXCLUDES = (
+    "lesson_session_and_recovery", "linked_notes", "uploaded_files", "curriculum_library",
+    "other_accounts", "unverified_legacy_models", "lesson_telemetry",
+    "mammoth_mind_threads", "artifacts", "plans", "audit_logs", "usage_records",
+    "provider_records", "backups", "other_tabs_and_downloads",
+)
+LEARNING_ERASURE_EXCLUDES = (
+    "linked_notes", "uploaded_files", "curriculum_library", "other_accounts",
+    "learner_model_and_cached_context", "lesson_telemetry", "onboarding",
+    "mammoth_mind_threads", "artifacts", "plans", "audit_logs",
+    "usage_records", "provider_records", "backups", "other_tabs_and_downloads",
+)
 ERASABLE_LEARNING_FIELDS = (
     "topic", "curriculum_topic", "module_id", "active_module",
     "curriculum_id", "curriculum", "curriculum_origin", "lesson_id",

@@ -805,10 +805,56 @@ These are trusted backend primitives, not idempotent retry APIs. They do not
 finish the operation automatically or authorize replay after an uncertain
 response. No API/SDK route or learner-backend selector uses these methods yet.
 
-Remaining source gates include approval binding,
-full erasure/reset transactions, runtime route integration and reviewed
-fence/control backup and rollback. Hosted acceptance remains separate.
-No runtime backend selector, production schema or deployment is changed.
+### Experimental approval-context, reset and scoped erasure (unwired)
+
+`read_approval_guard` returns the owner revision and a context fence bound to
+namespace, authenticated owner, active account and the existing operation
+epochs. `update_onboarding` and `reset_learner` require that exact fence and a
+current positive revision. Switching away/back, metadata changes, resets and
+either erasure invalidate older guards even with a refreshed revision. Pending
+adaptation deletion blocks guard issuance and both model mutations.
+
+**A context guard is not human approval or permission.** No approval queue or
+approval-execution endpoint is added. The future API bridge must authorize the
+request, bind the reviewed operation/payload to this guard, and preserve the
+existing approval/audit workflow. These primitives do not provide idempotent
+retry or automatically authorize replay after an uncertain response.
+
+Onboarding reuses the local model's pure normalization/validation helper.
+The existing local API and PostgreSQL reset share the same pure progress reset:
+mastery, confidence, attempts, streak, errors, outcomes and graph are cleared;
+onboarding and unknown model extensions remain. The PostgreSQL reset also
+advances workspace/reset epochs, clears active lesson telemetry, resets the
+recovery draft with a new content identity, rebuilds caches and cancels tracked
+account operations atomically. Only a session reset changes status to `reset`.
+Other accounts remain intact. Onboarding updates state/models only; reset
+updates state/drafts/models together.
+
+`preview_adaptation_erasure` and `preview_learning_erasure` return scopes and
+tokens, never saved private content. Confirmation requires the exact phrase
+(`DELETE PRIVATE ADAPTATION` or `DELETE SAVED LEARNING`) and token bound to the
+kind, namespace, owner, account, revision and complete saved bundle. A stale
+preview cannot be reused with a new revision. Corrupt relevant records fail
+explicitly; unknown model extensions block adaptation deletion for review.
+
+Adaptation confirmation deletes only the active private model and root/session
+adaptation caches, writes a completed erasure epoch and cancels tracked account
+work in one state/model transaction. A pending marker may complete only after
+the current model can be safely reviewed. Saved-learning confirmation instead
+clears the shared allowlist of lesson/session fields and the active draft,
+advances learning/workspace epochs and cancels work in one state/draft
+transaction; models, cached model/context and lesson telemetry are retained.
+Both return an erasure epoch and new revision. Unknown state/session extensions,
+other accounts and each preview's stated external stores remain excluded.
+Fresh intentional activity can create new adaptation; stale operations and
+guards cannot resurrect deleted data.
+
+Cancellation is cooperative; providers may finish an in-flight call. These are
+scoped database receipts, not proof of erasure from files, external sources,
+provider records or backups. The shared exclusion policies keep the existing
+local API's lists unchanged. No routes, selectors, schema or deployment change.
+Remaining gates are approval/runtime integration, reviewed migration, backup/
+restore/rollback and hosted acceptance; shared learner mode remains disabled.
 
 ## Replica boundary and verification
 

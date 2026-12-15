@@ -1229,6 +1229,319 @@ def test_competing_creation_and_metadata_update_have_one_complete_winner(account
         assert after["state"]["tier"] == after["state"]["accounts"]["default"]["tier"] == "pro"
 
 
+def test_guarded_onboarding_matches_local_model_and_preserves_private_extensions(account_transactions, tmp_path, monkeypatch):
+    store, raw, original = account_transactions
+    before = deepcopy(original)
+    before["models"]["default"]["extension"] = {"retain": True}
+    revision = raw.write(before, revision=2)
+    guard, read_revision = store.read_approval_guard(account="default")
+    assert read_revision == revision
+    monkeypatch.setattr(learner_model, "_now_iso", lambda: "2026-12-15T06:30:00+00:00")
+    (tmp_path / "atlas_learner_model.json").write_text(json.dumps(before["models"]["default"]), encoding="utf-8")
+    onboarding = {"experience_level": "advanced", "preferred_pacing": "gentle", "goals": ["Compare evidence"]}
+    local = learner_model.set_onboarding_profile(
+        user_id="workspace:default", onboarding=onboarding, storage_path=str(tmp_path))
+    revision = store.update_onboarding(revision=revision, account="default", approval_guard=guard, onboarding=onboarding)
+    after, actual_revision = raw.read()
+    assert actual_revision == revision == 4 and after["models"]["default"] == local
+    state, session = after["state"], after["state"]["account_sessions"]["default"]
+    for key in ("learner_model", "learner_context", "learner_profile", "learner_storage"):
+        assert state[key] == session[key]
+    assert state["learner_context"]["starting_level"] == "advanced"
+    assert state["learner_context"]["preferred_pacing"] == "gentle"
+    assert after["drafts"] == before["drafts"] and after["models"]["other"] == before["models"]["other"]
+    assert state["account_sessions"]["other"] == before["state"]["account_sessions"]["other"]
+    assert session["extension"] == before["state"]["account_sessions"]["default"]["extension"]
+
+
+@pytest.mark.parametrize("session_reset", [False, True])
+def test_guarded_reset_commits_model_draft_epochs_and_cancellation(account_transactions, tmp_path, monkeypatch, session_reset):
+    import api_server as api
+
+    store, raw, original = account_transactions
+    seeded = deepcopy(original)
+    seeded["models"]["default"].update(
+        onboarding={"experience_level": "advanced", "preferred_pacing": "challenge"},
+        extension={"retain": True})
+    if not session_reset:
+        for key in ("current_exercise", "lesson_id", "workspace_epoch"):
+            seeded["state"]["account_sessions"]["default"][key] = seeded["state"].pop(key)
+    raw.write(seeded, revision=2)
+    workspace, revision = store.read_workspace(account="default")
+    saved, revision = write_draft(store, workspace, revision, lesson_response="Private draft")
+    before, _ = raw.read()
+    operation = store.begin_operation(revision=revision, account="default", route="/fixture")
+    guard, _ = store.read_approval_guard(account="default")
+    monkeypatch.setattr(learner_model, "_now_iso", lambda: "2026-12-15T06:30:00+00:00")
+    (tmp_path / "atlas_learner_model.json").write_text(json.dumps(before["models"]["default"]), encoding="utf-8")
+    monkeypatch.setattr(api, "_learner_storage_action", lambda action, *args, **kwargs: action(storage_path=str(tmp_path)))
+    local = api._reset_learner_model_state("workspace:default", state={})
+    expected_revision = revision + 1
+    revision = store.reset_learner(revision=revision, account="default", approval_guard=guard,
+                                   session_reset=session_reset, saved_at="reset-time")
+    after, actual_revision = raw.read()
+    assert revision == actual_revision == expected_revision and after["models"]["default"] == local
+    state, session = after["state"], after["state"]["account_sessions"]["default"]
+    assert state["learner_model"] == session["learner_model"] == local
+    old_epoch = before["state"].get("workspace_epoch", before["state"]["account_sessions"]["default"].get("workspace_epoch"))
+    assert state["workspace_epoch"] == session["workspace_epoch"] != old_epoch
+    assert state["learning_reset_epoch"]
+    assert "lesson_telemetry" not in state and "lesson_telemetry" not in session
+    fresh, _ = store.read_workspace(account="default")
+    assert fresh["revision"] == saved["revision"] + 1 and fresh["exercise_key"] != saved["exercise_key"]
+    assert fresh["values"]["lesson_response"] != "Private draft"
+    assert after["models"]["other"] == before["models"]["other"]
+    assert state["account_sessions"]["other"] == before["state"]["account_sessions"]["other"]
+    assert PostgresLearningControls(store.dsn, store.namespace, store.user_id).is_cancelled(operation)
+    if session_reset:
+        assert state["status"] == session["status"] == "reset"
+    with pytest.raises(StateConflict):
+        store.update_onboarding(revision=revision, account="default", approval_guard=guard, onboarding={})
+    with pytest.raises(StateConflict):
+        store.record_learning_result(revision=revision, account="default", operation_id=operation,
+                                     result={"passed": True}, changes={})
+    assert raw.read() == (after, revision)
+
+
+@pytest.mark.parametrize("kind", ["adaptation", "learning"])
+def test_confirmed_erasure_is_scoped_atomic_and_fences_old_work(account_transactions, kind):
+    store, raw, _ = account_transactions
+    workspace, revision = store.read_workspace(account="default")
+    _, revision = write_draft(store, workspace, revision, lesson_response="Private draft")
+    before, _ = raw.read()
+    operation = store.begin_operation(revision=revision, account="default", route="/fixture")
+    guard, _ = store.read_approval_guard(account="default")
+    preview = getattr(store, f"preview_{kind}_erasure")(account="default")
+    assert preview["revision"] == revision and "Private draft" not in repr(preview)
+    phrase = "DELETE PRIVATE ADAPTATION" if kind == "adaptation" else "DELETE SAVED LEARNING"
+    epoch, revision = getattr(store, f"confirm_{kind}_erasure")(
+        revision=revision, account="default", confirmation=phrase, preview_token=preview["preview_token"])
+    after, actual_revision = raw.read()
+    state = after["state"]
+    assert actual_revision == revision == 4 and len(epoch) == 32
+    assert state["account_sessions"]["other"] == before["state"]["account_sessions"]["other"]
+    assert after["models"]["other"] == before["models"]["other"]
+    assert state["extension"] == before["state"]["extension"]
+    if kind == "adaptation":
+        assert "default" not in after["models"] and after["drafts"] == before["drafts"]
+        assert state["learner_erasure"]["default"] == {"epoch": epoch, "status": "complete"}
+        for key in ("learner_model", "learner_context", "learner_profile", "learner_storage"):
+            assert key not in state and key not in state["account_sessions"]["default"]
+        assert state["current_exercise"] == before["state"]["current_exercise"]
+    else:
+        assert "default" not in after["drafts"] and after["models"] == before["models"]
+        assert state["learning_erasure_epoch"] == epoch and state["status"] == "no_session"
+        assert "current_exercise" not in state and "current_exercise" not in state["account_sessions"]["default"]
+        assert state["lesson_telemetry"] == before["state"]["lesson_telemetry"]
+    assert PostgresLearningControls(store.dsn, store.namespace, store.user_id).is_cancelled(operation)
+    with pytest.raises(StateConflict):
+        store.update_onboarding(revision=revision, account="default", approval_guard=guard, onboarding={})
+    with pytest.raises(StateConflict):
+        store.record_learning_result(revision=revision, account="default", operation_id=operation,
+                                     result={"passed": True}, changes={})
+    assert raw.read() == (after, revision)
+
+
+@pytest.mark.parametrize("change", ["switch", "metadata", "reset", "adaptation", "learning"])
+def test_approval_guard_cannot_be_reused_with_new_revision_after_scoped_change(account_transactions, change):
+    store, raw, _ = account_transactions
+    guard, revision = store.read_approval_guard(account="default")
+    if change == "switch":
+        revision = store.switch_account(revision=revision, account="default", target="other")
+        revision = store.switch_account(revision=revision, account="other", target="default")
+    elif change == "metadata":
+        revision = store.update_account_metadata(revision=revision, account="default", changes={"tier": "pro"},
+                                                 action="fixture", updated_at="updated")
+    elif change == "reset":
+        revision = store.reset_learner(revision=revision, account="default", approval_guard=guard,
+                                       session_reset=False, saved_at="reset")
+    else:
+        preview = getattr(store, f"preview_{change}_erasure")(account="default")
+        phrase = "DELETE PRIVATE ADAPTATION" if change == "adaptation" else "DELETE SAVED LEARNING"
+        _, revision = getattr(store, f"confirm_{change}_erasure")(
+            revision=revision, account="default", confirmation=phrase, preview_token=preview["preview_token"])
+    before = raw.read()
+    with pytest.raises(StateConflict, match="approval"):
+        store.update_onboarding(revision=revision, account="default", approval_guard=guard, onboarding={})
+    with pytest.raises(StateConflict, match="approval"):
+        store.reset_learner(revision=revision, account="default", approval_guard=guard, session_reset=True, saved_at="stale")
+    assert raw.read() == before
+
+
+def test_guarded_changes_reject_wrong_scope_and_invalid_proposals_without_writes(account_transactions):
+    store, raw, original = account_transactions
+    guard, revision = store.read_approval_guard(account="default")
+    for bad in (None, {}, {**guard, "owner": "other-owner"}, {**guard, "namespace": "other"},
+                {**guard, "account": "other"}):
+        with pytest.raises(StateConflict):
+            store.update_onboarding(revision=revision, account="default", approval_guard=bad, onboarding={})
+        with pytest.raises(StateConflict):
+            store.reset_learner(revision=revision, account="default", approval_guard=bad, session_reset=False, saved_at="reset")
+    for payload in (None, [], {"experience_level": "unsupported"}, {"preferred_pacing": "advanced"},
+                    {"goals": ("lossy",)}, {"extension": float("nan")}):
+        with pytest.raises(ValueError):
+            store.update_onboarding(revision=revision, account="default", approval_guard=guard, onboarding=payload)
+    for options in ({"session_reset": 1, "saved_at": "reset"}, {"session_reset": True, "saved_at": ""}):
+        with pytest.raises(ValueError):
+            store.reset_learner(revision=revision, account="default", approval_guard=guard, **options)
+    for namespace, owner in ((store.namespace, "different-owner"), (store.namespace + "-other", store.user_id)):
+        other = PostgresLearnerTransactions(store.dsn, namespace, owner)
+        with pytest.raises(StateConflict):
+            other.read_approval_guard(account="default")
+        with pytest.raises(StateConflict):
+            other.update_onboarding(revision=revision, account="default", approval_guard=guard, onboarding={})
+    assert raw.read() == (original, revision)
+
+
+@pytest.mark.parametrize("kind", ["adaptation", "learning"])
+def test_erasure_previews_require_exact_confirmation_scope_and_one_winner(account_transactions, kind):
+    store, raw, original = account_transactions
+    preview = getattr(store, f"preview_{kind}_erasure")(account="default")
+    confirm = getattr(store, f"confirm_{kind}_erasure")
+    phrase = "DELETE PRIVATE ADAPTATION" if kind == "adaptation" else "DELETE SAVED LEARNING"
+    args = {"revision": 2, "account": "default", "confirmation": phrase, "preview_token": preview["preview_token"]}
+    for value in ("", "DELETE", phrase + " "):
+        with pytest.raises(ValueError):
+            confirm(**{**args, "confirmation": value})
+    for token in ("", None, "z" * 64):
+        with pytest.raises(ValueError):
+            confirm(**{**args, "preview_token": token})
+    other_kind = "learning" if kind == "adaptation" else "adaptation"
+    wrong_preview = getattr(store, f"preview_{other_kind}_erasure")(account="default")
+    with pytest.raises(StateConflict):
+        confirm(**{**args, "preview_token": wrong_preview["preview_token"]})
+    other = PostgresLearnerTransactions(store.dsn, store.namespace, "different-owner")
+    other._store.write(original, revision=0)
+    other_revision = other._store.write(original, revision=1)
+    with pytest.raises(StateConflict):
+        getattr(other, f"confirm_{kind}_erasure")(**{**args, "revision": other_revision})
+    assert raw.read() == (original, 2)
+    changed = deepcopy(original)
+    changed["state"]["extension"]["reviewed_change"] = True
+    revision = raw.write(changed, revision=2)
+    with pytest.raises(StateConflict):
+        confirm(**{**args, "revision": revision})
+    preview = getattr(store, f"preview_{kind}_erasure")(account="default")
+    args.update(revision=revision, preview_token=preview["preview_token"])
+
+    def erase(_):
+        try:
+            confirm(**args)
+            return True
+        except StateConflict:
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(erase, range(2))) == [False, True]
+    assert raw.read()[1] == revision + 1
+
+
+def test_pending_erasure_extensions_and_corrupt_private_records_fail_closed(account_transactions):
+    store, raw, original = account_transactions
+    guard, _ = store.read_approval_guard(account="default")
+    before = deepcopy(original)
+    before["state"]["learner_erasure"]["default"] = {"epoch": "c" * 32, "status": "pending"}
+    before["models"]["default"]["extension"] = {"private": "Do not expose"}
+    revision = raw.write(before, revision=2)
+    with pytest.raises(StateConflict):
+        store.read_approval_guard(account="default")
+    with pytest.raises(StateConflict):
+        store.update_onboarding(revision=revision, account="default", approval_guard=guard, onboarding={})
+    with pytest.raises(StateConflict):
+        store.reset_learner(revision=revision, account="default", approval_guard=guard, session_reset=False, saved_at="reset")
+    preview = store.preview_adaptation_erasure(account="default")
+    assert preview["pending_deletion"] and not preview["deletion_available"]
+    assert "Do not expose" not in repr(preview)
+    with pytest.raises(StateConflict, match="extensions"):
+        store.confirm_adaptation_erasure(revision=revision, account="default", confirmation="DELETE PRIVATE ADAPTATION",
+                                         preview_token=preview["preview_token"])
+    assert raw.read() == (before, revision)
+    del before["models"]["default"]["extension"]
+    revision = raw.write(before, revision=revision)
+    preview = store.preview_adaptation_erasure(account="default")
+    _, revision = store.confirm_adaptation_erasure(
+        revision=revision, account="default", confirmation="DELETE PRIVATE ADAPTATION", preview_token=preview["preview_token"])
+    assert raw.read()[0]["state"]["learner_erasure"]["default"]["status"] == "complete"
+    fresh_guard, _ = store.read_approval_guard(account="default")
+    fresh_operation = store.begin_operation(revision=revision, account="default", route="/fresh")
+    revision = store.record_learning_result(revision=revision, account="default", operation_id=fresh_operation,
+                                           result={"passed": True}, changes={})
+    assert store.update_onboarding(revision=revision, account="default", approval_guard=fresh_guard, onboarding={}) == revision + 1
+
+
+@pytest.mark.parametrize("damaged", [None, {"user_id": "workspace:other"}])
+def test_guarded_model_changes_do_not_initialize_corrupt_saved_models(account_transactions, damaged):
+    store, raw, original = account_transactions
+    before = deepcopy(original)
+    before["models"]["default"] = damaged
+    revision = raw.write(before, revision=2)
+    guard, _ = store.read_approval_guard(account="default")
+    with pytest.raises(StateUnavailable):
+        store.update_onboarding(revision=revision, account="default", approval_guard=guard, onboarding={})
+    with pytest.raises(StateUnavailable):
+        store.reset_learner(revision=revision, account="default", approval_guard=guard, session_reset=False, saved_at="reset")
+    with pytest.raises(StateUnavailable):
+        store.preview_adaptation_erasure(account="default")
+    assert raw.read() == (before, revision)
+
+
+@pytest.mark.parametrize("action", ["onboarding", "reset", "adaptation", "learning"])
+def test_guarded_lifecycle_database_failure_rolls_back_everything(account_transactions, postgres, action):
+    store, raw, original = account_transactions
+    operation = store.begin_operation(revision=2, account="default", route="/fixture")
+    guard, revision = store.read_approval_guard(account="default")
+    preview = getattr(store, f"preview_{action}_erasure")(account="default") if action in ("adaptation", "learning") else None
+    postgres("""
+CREATE FUNCTION public.reject_lifecycle_write() RETURNS trigger LANGUAGE plpgsql
+AS $$ BEGIN RAISE EXCEPTION 'fixture failure'; END $$;
+CREATE TRIGGER reject_lifecycle_write BEFORE UPDATE ON public.mammoth_learner_bundles
+FOR EACH ROW EXECUTE FUNCTION public.reject_lifecycle_write();
+""")
+    try:
+        with pytest.raises(StateUnavailable):
+            if action == "onboarding":
+                store.update_onboarding(revision=revision, account="default", approval_guard=guard, onboarding={})
+            elif action == "reset":
+                store.reset_learner(revision=revision, account="default", approval_guard=guard,
+                                    session_reset=True, saved_at="reset")
+            else:
+                phrase = "DELETE PRIVATE ADAPTATION" if action == "adaptation" else "DELETE SAVED LEARNING"
+                getattr(store, f"confirm_{action}_erasure")(
+                    revision=revision, account="default", confirmation=phrase, preview_token=preview["preview_token"])
+        assert raw.read() == (original, revision)
+        assert not PostgresLearningControls(store.dsn, store.namespace, store.user_id).is_cancelled(operation)
+    finally:
+        postgres("DROP TRIGGER reject_lifecycle_write ON public.mammoth_learner_bundles; "
+                 "DROP FUNCTION public.reject_lifecycle_write();")
+
+
+def test_approval_guard_requires_exact_json_epoch_types(account_transactions):
+    store, raw, original = account_transactions
+    before = deepcopy(original)
+    before["state"]["learning_reset_epoch"] = 0
+    revision = raw.write(before, revision=2)
+    guard, _ = store.read_approval_guard(account="default")
+    guard["fence"]["reset_epoch"] = False
+    with pytest.raises(StateConflict):
+        store.update_onboarding(revision=revision, account="default", approval_guard=guard, onboarding={})
+    assert raw.read() == (before, revision)
+
+
+@pytest.mark.parametrize("action", ["reset", "learning"])
+def test_corrupt_saved_draft_blocks_reset_and_learning_deletion(account_transactions, action):
+    store, raw, original = account_transactions
+    before = deepcopy(original)
+    before["drafts"]["default"] = None
+    revision = raw.write(before, revision=2)
+    guard, _ = store.read_approval_guard(account="default")
+    with pytest.raises(StateUnavailable):
+        if action == "reset":
+            store.reset_learner(revision=revision, account="default", approval_guard=guard, session_reset=True, saved_at="reset")
+        else:
+            store.preview_learning_erasure(account="default")
+    assert raw.read() == (before, revision)
+
+
 def test_competing_result_and_draft_have_one_complete_winner(account_transactions):
     store, raw, original = account_transactions
     workspace, revision = store.read_workspace(account="default")

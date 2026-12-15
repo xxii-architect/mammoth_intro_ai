@@ -1,5 +1,7 @@
 """Unwired revision-bound learner drafts, accounts and learning-result writes."""
 
+import hashlib
+import hmac
 import json
 import re
 import uuid
@@ -10,6 +12,8 @@ from .learning_workspace import (
     ACCOUNT_SESSION_FIELDS,
     ERASABLE_LEARNING_FIELDS,
     LEARNER_CACHE_FIELDS,
+    LEARNER_ERASURE_EXCLUDES,
+    LEARNING_ERASURE_EXCLUDES,
     WorkspaceStorageError,
     validate_learner_erasure_records,
     validate_workspace_record,
@@ -25,13 +29,18 @@ _LEARNING_SESSION_FIELDS = frozenset(ERASABLE_LEARNING_FIELDS) - {"learner_profi
     "lesson_telemetry", "status",
 }
 _PROFILE_FIELDS = ("display_name", "email", "organization")
+_CONFIRMATIONS = {"adaptation": "DELETE PRIVATE ADAPTATION", "learning": "DELETE SAVED LEARNING"}
+
+
+def _erasure_records(state):
+    try:
+        return validate_learner_erasure_records(state)
+    except WorkspaceStorageError as exc:
+        raise StateUnavailable("Saved learner erasure fences are invalid; no operation change was confirmed.") from exc
 
 
 def _operation_fence(state, account):
-    try:
-        erasure = validate_learner_erasure_records(state).get(account)
-    except WorkspaceStorageError as exc:
-        raise StateUnavailable("Saved learner erasure fences are invalid; no operation change was confirmed.") from exc
+    erasure = _erasure_records(state).get(account)
     if erasure and erasure["status"] == "pending":
         raise StateConflict("Private adaptation deletion is pending; no learning operation change was confirmed.")
     return {
@@ -410,7 +419,7 @@ class PostgresLearnerTransactions:
     def _store_model_caches(self, bundle, account, model, topic):
         state = bundle["state"]
         session = state.setdefault("account_sessions", {}).setdefault(account, {})
-        context = learner_model.build_learner_context(model, topic=topic or state.get("topic"))
+        context = learner_model.build_learner_context(model, topic=topic)
         caches = {
             "learner_model": model, "learner_context": context,
             "learner_storage": learner_model.learner_storage_scope(self.user_id, f"workspace:{account}"),
@@ -453,7 +462,7 @@ class PostgresLearnerTransactions:
             for key, value in payload["changes"].items():
                 state[key] = deepcopy(value)
                 session[key] = deepcopy(value)
-            self._store_model_caches(bundle, account, model, payload["topic"])
+            self._store_model_caches(bundle, account, model, payload["topic"] or state.get("topic"))
             _validate_bundle(bundle)
             row = connection.execute(
                 "UPDATE public.mammoth_learner_bundles SET state=%s::jsonb,models=%s::jsonb,revision=revision+1 "
@@ -465,6 +474,172 @@ class PostgresLearnerTransactions:
             if row is None:
                 raise StateConflict("Saved learner data changed; no learning result was confirmed.")
             return row[0]
+
+    def _save_domain_bundle(self, connection, bundle, revision, columns):
+        if (not columns or len(set(columns)) != len(columns)
+                or not set(columns).issubset({"state", "drafts", "models"})):
+            raise ValueError("Supported learner bundle columns are required.")
+        _validate_bundle(bundle)
+        assignments = ",".join(f"{key}=%s::jsonb" for key in columns)
+        values = [json.dumps(bundle[key], ensure_ascii=True, allow_nan=False) for key in columns]
+        row = connection.execute(
+            f"UPDATE public.mammoth_learner_bundles SET {assignments},revision=revision+1 "
+            "WHERE namespace=%s AND user_id=%s AND revision=%s RETURNING revision",
+            (*values, self.namespace, self.user_id, revision),
+        ).fetchone()
+        if row is None:
+            raise StateConflict("Saved learner data changed; no learner change was confirmed.")
+        return row[0]
+
+    def _approval_guard(self, state, account):
+        return {"contract": "mammoth.learner-approval-fence.v1", "namespace": self.namespace,
+                "owner": self.user_id, "account": account, "fence": _operation_fence(state, account)}
+
+    def _require_approval_guard(self, state, account, guard):
+        guard = json.loads(_validate_bundle({"state": {"guard": guard}, "drafts": {}, "models": {}}))["state"]["guard"]
+        expected = self._approval_guard(state, account)
+        if json.dumps(guard, sort_keys=True, allow_nan=False) != json.dumps(expected, sort_keys=True, allow_nan=False):
+            raise StateConflict("Learner approval is unbound or stale; request a new approval.")
+
+    def read_approval_guard(self, *, account):
+        with self._transaction() as connection:
+            bundle, revision = self._locked_snapshot(connection, account)
+            return self._approval_guard(bundle["state"], account), revision
+
+    def update_onboarding(self, *, revision, account, approval_guard, onboarding):
+        if not isinstance(onboarding, dict) or any(not isinstance(key, str) for key in onboarding):
+            raise ValueError("An onboarding profile object is required.")
+        onboarding = json.loads(_validate_bundle({"state": onboarding, "drafts": {}, "models": {}}))["state"]
+        with self._transaction() as connection:
+            bundle = self._locked_bundle(connection, account, revision)
+            self._require_approval_guard(bundle["state"], account, approval_guard)
+            self._session_fields(bundle["state"], account)
+            model = learner_model._ensure_model_shape(deepcopy(self._saved_model(bundle, account)), f"workspace:{account}")
+            learner_model._apply_onboarding_profile(model, onboarding)
+            model["last_updated"] = learner_model._now_iso()
+            learner_model.validate_saved_learner_model(model, f"workspace:{account}")
+            self._store_model_caches(bundle, account, model, bundle["state"].get("topic"))
+            return self._save_domain_bundle(connection, bundle, revision, ("state", "models"))
+
+    def reset_learner(self, *, revision, account, approval_guard, session_reset, saved_at):
+        if type(session_reset) is not bool or not isinstance(saved_at, str) or not saved_at:
+            raise ValueError("A boolean reset type and saved timestamp are required.")
+        with self._transaction() as connection:
+            bundle = self._locked_bundle(connection, account, revision)
+            state = bundle["state"]
+            self._require_approval_guard(state, account, approval_guard)
+            self._session_fields(state, account)
+            previous = self._workspace_snapshot(bundle, account)
+            model = learner_model._ensure_model_shape(deepcopy(self._saved_model(bundle, account)), f"workspace:{account}")
+            learner_model._reset_model_progress(model)
+            model["last_updated"] = learner_model._now_iso()
+            session = state.setdefault("account_sessions", {}).setdefault(account, {})
+            state["workspace_epoch"] = session["workspace_epoch"] = uuid.uuid4().hex
+            state["learning_reset_epoch"] = uuid.uuid4().hex
+            if session_reset:
+                state["status"] = session["status"] = "reset"
+            state.pop("lesson_telemetry", None)
+            session.pop("lesson_telemetry", None)
+            self._store_model_caches(bundle, account, model, None)
+            profile = {"streak": 0, "attempts": 0, "recommended_difficulty": "beginner", "preferred_pacing": "gentle"}
+            state["learner_profile"], session["learner_profile"] = deepcopy(profile), deepcopy(profile)
+            fresh = self._workspace_snapshot({**bundle, "drafts": {}}, account)
+            bundle["drafts"][account] = {
+                "exercise_key": fresh["exercise_key"], "revision": previous["revision"] + 1,
+                "values": fresh["values"], "saved_at": saved_at,
+            }
+            self._cancel_account(connection, account)
+            return self._save_domain_bundle(connection, bundle, revision, ("state", "drafts", "models"))
+
+    def _preview_token(self, kind, account, revision, bundle):
+        identity = [kind, self.namespace, self.user_id, account, revision, bundle]
+        encoded = json.dumps(identity, sort_keys=True, ensure_ascii=True, allow_nan=False).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def _check_confirmation(self, kind, account, revision, bundle, confirmation, preview_token):
+        if (confirmation != _CONFIRMATIONS[kind] or not isinstance(preview_token, str)
+                or re.fullmatch(r"[a-f0-9]{64}", preview_token) is None):
+            raise ValueError("Review deletion and provide the exact confirmation and preview token.")
+        if not hmac.compare_digest(preview_token, self._preview_token(kind, account, revision, bundle)):
+            raise StateConflict("The deletion preview is stale or scoped elsewhere; review a new preview.")
+
+    def preview_adaptation_erasure(self, *, account):
+        with self._transaction() as connection:
+            bundle, revision = self._locked_snapshot(connection, account)
+            state = bundle["state"]
+            self._session_fields(state, account)
+            records = _erasure_records(state)
+            model = self._saved_model(bundle, account)
+            unsupported = model is not None and bool(set(model) - set(learner_model.DEFAULT_LEARNER_MODEL))
+            session = state.get("account_sessions", {}).get(account, {})
+            return {
+                "contract": "mammoth.learner-erasure.v1", "account_id": account, "revision": revision,
+                "preview_token": self._preview_token("adaptation", account, revision, bundle),
+                "scope": "active_account_private_model_and_adaptation_caches",
+                "model_status": "not_saved" if model is None else "saved",
+                "pending_deletion": (records.get(account) or {}).get("status") == "pending",
+                "deletion_available": not unsupported,
+                "deletion_blockers": ["unknown_model_extensions_require_review"] if unsupported else [],
+                "cached_fields": sorted(key for key in LEARNER_CACHE_FIELDS if key in state or key in session),
+                "erases": ["private_model_onboarding_mastery_confidence_errors_outcomes_and_memory_graph",
+                           "active_account_adaptation_caches"],
+                "excludes": [*LEARNER_ERASURE_EXCLUDES, "unknown_state_and_session_extensions"],
+                "cancels_tracked_account_requests": True, "provider_work_may_continue": True,
+                "fresh_activity_can_create_new_adaptation": True,
+            }
+
+    def preview_learning_erasure(self, *, account):
+        with self._transaction() as connection:
+            bundle, revision = self._locked_snapshot(connection, account)
+            self._session_fields(bundle["state"], account)
+            _erasure_records(bundle["state"])
+            self._workspace_snapshot(bundle, account)
+            return {
+                "contract": "mammoth.learning-erasure.v1", "account_id": account, "revision": revision,
+                "preview_token": self._preview_token("learning", account, revision, bundle),
+                "scope": "active_account_saved_lesson_session_and_recovery",
+                "excludes": [*LEARNING_ERASURE_EXCLUDES, "unknown_state_and_session_extensions"],
+            }
+
+    def confirm_adaptation_erasure(self, *, revision, account, confirmation, preview_token):
+        with self._transaction() as connection:
+            bundle = self._locked_bundle(connection, account, revision)
+            self._check_confirmation("adaptation", account, revision, bundle, confirmation, preview_token)
+            state = bundle["state"]
+            self._session_fields(state, account)
+            records = _erasure_records(state)
+            model = self._saved_model(bundle, account)
+            if model is not None and set(model) - set(learner_model.DEFAULT_LEARNER_MODEL):
+                raise StateConflict("Unknown model extensions require review before deletion.")
+            session = state.get("account_sessions", {}).get(account, {})
+            for key in LEARNER_CACHE_FIELDS:
+                state.pop(key, None)
+                session.pop(key, None)
+            epoch = uuid.uuid4().hex
+            state["learner_erasure"] = {**records, account: {"epoch": epoch, "status": "complete"}}
+            bundle["models"].pop(account, None)
+            self._cancel_account(connection, account)
+            return epoch, self._save_domain_bundle(connection, bundle, revision, ("state", "models"))
+
+    def confirm_learning_erasure(self, *, revision, account, confirmation, preview_token):
+        with self._transaction() as connection:
+            bundle = self._locked_bundle(connection, account, revision)
+            self._check_confirmation("learning", account, revision, bundle, confirmation, preview_token)
+            state = bundle["state"]
+            self._session_fields(state, account)
+            _erasure_records(state)
+            self._workspace_snapshot(bundle, account)
+            session = state.setdefault("account_sessions", {}).setdefault(account, {})
+            for key in ERASABLE_LEARNING_FIELDS:
+                state.pop(key, None)
+                session.pop(key, None)
+            epoch = uuid.uuid4().hex
+            state["workspace_epoch"] = session["workspace_epoch"] = uuid.uuid4().hex
+            state["learning_erasure_epoch"] = epoch
+            state["status"] = session["status"] = "no_session"
+            bundle["drafts"].pop(account, None)
+            self._cancel_account(connection, account)
+            return epoch, self._save_domain_bundle(connection, bundle, revision, ("state", "drafts"))
 
     def _active_workspace_state(self, bundle, account):
         state = bundle["state"]
