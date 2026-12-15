@@ -52,6 +52,28 @@ def test_outline_covers_distinct_topics_and_preserves_ids(agent, course, monkeyp
     assert "every named part" in client.calls[0]
 
 
+@pytest.mark.parametrize("reason", ["length", "refusal", "content_filter"])
+def test_outline_rejects_incomplete_or_refused_completion_without_retry(agent, course, monkeypatch, reason):
+    from mammoth_os.llm_completion import Completion
+
+    original = deepcopy(course)
+    calls = []
+
+    class Client:
+        async def generate(self, prompt, **kwargs):
+            return (await self.generate_completion(prompt, **kwargs)).text
+
+        async def generate_completion(self, prompt, **kwargs):
+            calls.append(kwargs["max_tokens"])
+            return Completion(text=json.dumps(outline_for(course)), finish_reason=reason)
+
+    monkeypatch.setattr("mammoth_os.agents.curriculum_agent.get_llm_client", lambda: Client())
+    with pytest.raises(ValueError, match="truncated|declined"):
+        asyncio.run(agent._plan_curriculum(course, "Nutrition", {}))
+    assert calls == [2600]
+    assert course == original
+
+
 @pytest.mark.parametrize("defect", ["count", "future", "identity", "duplicate"])
 def test_invalid_outline_is_rejected_before_authoring(agent, course, monkeypatch, defect):
     planned = outline_for(course)

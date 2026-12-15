@@ -191,6 +191,17 @@ mobile. The lesson outline and learning-progress panel expand on demand.
 No measured retention or time-to-competency is inferred from lesson counts.
 Mastery gates, explicit overrides and backend assessment are unchanged.
 
+Curriculum outlines and lesson authors inspect provider completion metadata when
+available. A truncated outline stays a draft rather than starting lesson
+authoring. A truncated lesson can use the existing single correction attempt;
+provider refusals and provider errors do not trigger extra authoring retries.
+Output ceilings remain 2,600 tokens for the outline and 3,200 per lesson attempt.
+Threaded authoring preserves request and usage-ledger context, with each provider
+attempt metered through the shared completion path. Text-only adapters remain
+supported but cannot supply a provider stop reason. Ollama receives JSON mode
+for JSON-object requests through both its chat and fallback generate endpoints.
+These are structural/runtime checks, not factual verification of course content.
+
 Reading size, spacing and focused mode stay selected when navigating away and
 back in the same signed-in tab; they are not server-saved preferences and refresh
 resets them. Changing signed-in accounts clears these settings. Larger text also
