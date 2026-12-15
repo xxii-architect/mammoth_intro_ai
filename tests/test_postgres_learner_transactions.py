@@ -1,5 +1,9 @@
+import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from pathlib import Path
+from threading import Event
 
 import pytest
 from test_postgres_learner_bundle import (
@@ -12,17 +16,22 @@ from test_postgres_learner_bundle import (
     stores as run_stores_fixture,
 )
 
+from mammoth_os.learning_controls import LearningLimitReached
 from mammoth_os.learning_workspace import workspace_snapshot
+from mammoth_os.postgres import database
 from mammoth_os.postgres_learner_transactions import PostgresLearnerTransactions
+from mammoth_os.postgres_learning_controls import PostgresLearningControls
 from mammoth_os.shared_state import StateConflict, StateUnavailable
 
 bundle_store = bundle_store_fixture
 postgres = postgres_fixture
 stores = run_stores_fixture
+FENCE_SCHEMA = Path(__file__).resolve().parents[1] / ".mammoth" / "supabase_learner_operation_fences.sql"
 
 
 @pytest.fixture
-def transactions(bundle_store):
+def transactions(bundle_store, postgres):
+    postgres(FENCE_SCHEMA.read_text(encoding="utf-8"))
     bundle = {
         "state": {"active_account_id": "default", "workspace_epoch": "fixture",
                   "lesson_id": "one", "current_exercise": {"starter_response": "Start"},
@@ -451,3 +460,354 @@ def test_database_rejection_does_not_confirm_account_removal(account_transaction
     with pytest.raises(StateUnavailable):
         store.delete_account(revision=2, account="default", target="default", deleted_at="invalid\x00timestamp")
     assert raw.read() == (original, 2)
+
+
+def test_tracked_operation_publishes_only_learning_session_fields(account_transactions):
+    store, raw, original = account_transactions
+    operation = store.begin_operation(revision=2, account="default", route="/fixture")
+    controls = PostgresLearningControls(store.dsn, store.namespace, store.user_id)
+    assert controls.snapshot()["admitted_requests"] == 1
+    assert raw.read() == (original, 2)
+    result, revision = store.update_learning_session(
+        revision=2, account="default", operation_id=operation,
+        changes={"topic": "Updated", "current_lesson": {"title": "New"}}, remove=["lesson_id"])
+    assert result["topic"] == "Updated" and "lesson_id" not in result and revision == 3
+    assert store.read_learning_session(account="default") == (result, revision)
+    after, _ = raw.read()
+    assert after["models"] == original["models"] and after["drafts"] == original["drafts"]
+    assert after["state"]["account_sessions"]["default"]["topic"] == "Updated"
+    assert after["state"]["account_sessions"]["other"] == original["state"]["account_sessions"]["other"]
+    assert after["state"]["learner_context"] == original["state"]["learner_context"]
+    assert "learner_context" not in result and "accounts" not in result
+    controls.cancel(operation)
+    with pytest.raises(StateConflict):
+        store.update_learning_session(revision=revision, account="default", operation_id=operation,
+                                      changes={"topic": "Cancelled result"})
+    assert raw.read() == (after, revision)
+
+
+def test_account_roundtrip_cancels_operation_and_rejects_late_result(account_transactions):
+    store, raw, _ = account_transactions
+    operation = store.begin_operation(revision=2, account="default", route="/fixture")
+    controls = PostgresLearningControls(store.dsn, store.namespace, store.user_id)
+    revision = store.switch_account(revision=2, account="default", target="other")
+    assert controls.is_cancelled(operation)
+    revision = store.switch_account(revision=revision, account="other", target="default")
+    before = raw.read()
+    with pytest.raises(StateConflict):
+        store.update_learning_session(revision=revision, account="default", operation_id=operation,
+                                      changes={"topic": "Late old-account result"})
+    assert raw.read() == before
+
+
+def test_guarded_and_legacy_admission_share_one_ceiling_without_replaying_work(account_transactions):
+    store, raw, original = account_transactions
+    controls = PostgresLearningControls(store.dsn, store.namespace, store.user_id)
+    controls.set_limit(3)
+
+    def admit(index):
+        try:
+            if index % 2:
+                return store.begin_operation(revision=2, account="default", route="/fixture")
+            return controls.begin("/legacy-fixture", "default")
+        except LearningLimitReached:
+            return None
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(admit, range(12)))
+    assert sum(result is not None for result in results) == 3
+    snapshot = controls.snapshot()
+    assert snapshot["admitted_requests"] == 3 and len(snapshot["operations"]) == 3
+    assert raw.read() == (original, 2)
+    with pytest.raises(LearningLimitReached):
+        store.begin_operation(revision=2, account="default", route="/fixture")
+    assert controls.snapshot()["admitted_requests"] == 3
+
+
+def test_failed_fence_insert_rolls_back_admission_and_operation(account_transactions, postgres):
+    store, raw, original = account_transactions
+    controls = PostgresLearningControls(store.dsn, store.namespace, store.user_id)
+    postgres("""
+CREATE FUNCTION public.fixture_reject_fence() RETURNS trigger LANGUAGE plpgsql
+AS $$ BEGIN RAISE EXCEPTION 'fixture failure'; END $$;
+CREATE TRIGGER fixture_reject_fence BEFORE INSERT ON public.mammoth_learner_operation_fences
+FOR EACH ROW EXECUTE FUNCTION public.fixture_reject_fence();
+""")
+    try:
+        with pytest.raises(StateUnavailable):
+            store.begin_operation(revision=2, account="default", route="/fixture")
+        snapshot = controls.snapshot()
+        assert snapshot["admitted_requests"] == 0 and snapshot["operations"] == []
+        assert raw.read() == (original, 2)
+    finally:
+        postgres("DROP TRIGGER fixture_reject_fence ON public.mammoth_learner_operation_fences; "
+                 "DROP FUNCTION public.fixture_reject_fence();")
+
+
+@pytest.mark.parametrize("changes", [
+    {"learning_account_epoch": "changed"},
+    {"account_collections_epoch": "changed"},
+    {"learning_erasure_epoch": "changed"},
+    {"learning_reset_epoch": "changed"},
+    {"learner_erasure": {"default": {"epoch": "b" * 32, "status": "complete"}}},
+])
+def test_saved_fence_rejects_stale_results_even_with_fresh_revision(account_transactions, changes):
+    store, raw, original = account_transactions
+    operation = store.begin_operation(revision=2, account="default", route="/fixture")
+    newer = deepcopy(original)
+    newer["state"].update(changes)
+    revision = raw.write(newer, revision=2)
+    with pytest.raises(StateConflict, match="stale"):
+        store.update_learning_session(revision=revision, account="default", operation_id=operation,
+                                      changes={"topic": "Stale result"})
+    assert raw.read() == (newer, revision)
+    fresh = store.begin_operation(revision=revision, account="default", route="/fixture")
+    result, _ = store.update_learning_session(revision=revision, account="default", operation_id=fresh,
+                                              changes={"topic": "Fresh result"})
+    assert result["topic"] == "Fresh result"
+
+
+def test_unfenced_missing_or_foreign_operations_cannot_publish(account_transactions):
+    store, raw, original = account_transactions
+    operations = ["missing"]
+    for owner, namespace, account in (
+        (store.user_id, store.namespace, "default"),
+        (store.user_id, store.namespace, "other"),
+        ("other-owner", store.namespace, "default"),
+        (store.user_id, store.namespace + "-other", "default"),
+    ):
+        operations.append(PostgresLearningControls(store.dsn, namespace, owner).begin("/legacy-fixture", account))
+    for operation in operations:
+        with pytest.raises(StateConflict):
+            store.update_learning_session(revision=2, account="default", operation_id=operation,
+                                          changes={"topic": "Unbound result"})
+    for owner, namespace in (("other-owner", store.namespace), (store.user_id, store.namespace + "-other")):
+        other = PostgresLearnerTransactions(store.dsn, namespace, owner)
+        with pytest.raises(StateConflict):
+            other.begin_operation(revision=2, account="default", route="/fixture")
+        with pytest.raises(StateConflict):
+            other.read_learning_session(account="default")
+    assert raw.read() == (original, 2)
+
+
+@pytest.mark.parametrize("status", ["finished", "failed", "cancelled_at_boundary"])
+def test_terminal_operation_cannot_publish_or_be_revived(account_transactions, status):
+    store, raw, original = account_transactions
+    controls = PostgresLearningControls(store.dsn, store.namespace, store.user_id)
+    operation = store.begin_operation(revision=2, account="default", route="/fixture")
+    controls.finish(operation, status)
+    with pytest.raises(StateConflict):
+        store.update_learning_session(revision=2, account="default", operation_id=operation, changes={"topic": "Late"})
+    with database(store.dsn) as connection:
+        connection.execute("UPDATE public.mammoth_learning_operations SET status='running' "
+                           "WHERE namespace=%s AND user_id=%s AND id=%s", (store.namespace, store.user_id, operation))
+    with pytest.raises(StateConflict):
+        store.update_learning_session(revision=2, account="default", operation_id=operation, changes={"topic": "Revived"})
+    assert raw.read() == (original, 2)
+
+
+def test_invalid_session_changes_and_requests_leave_state_unchanged(account_transactions):
+    store, raw, original = account_transactions
+    operation = store.begin_operation(revision=2, account="default", route="/fixture")
+    for changes, remove in (
+        ({}, ()), ({"accounts": {}}, ()), ({"learner_model": {}}, ()), ({"learner_profile": {}}, ()),
+        ({"learning_account_epoch": "caller"}, ()), ({"topic": float("nan")}, ()),
+        ({"topic": ("lossy",)}, ()), ({"topic": "x"}, ["topic"]), ({}, ["topic", "topic"]),
+        ({}, ["learner_context"]), ({}, [None]),
+    ):
+        with pytest.raises(ValueError):
+            store.update_learning_session(revision=2, account="default", operation_id=operation,
+                                          changes=changes, remove=remove)
+    for revision in (None, True, 0):
+        with pytest.raises(ValueError):
+            store.begin_operation(revision=revision, account="default", route="/fixture")
+        with pytest.raises(ValueError):
+            store.update_learning_session(revision=revision, account="default", operation_id=operation,
+                                          changes={"topic": "x"})
+    for route in (None, ""):
+        with pytest.raises(ValueError):
+            store.begin_operation(revision=2, account="default", route=route)
+    for operation_id in (None, ""):
+        with pytest.raises(ValueError):
+            store.update_learning_session(revision=2, account="default", operation_id=operation_id, changes={"topic": "x"})
+    assert raw.read() == (original, 2)
+
+
+@pytest.mark.parametrize("broken_field", ["pending", "erasure", "sessions"])
+def test_pending_erasure_and_corrupt_state_prevent_admission_or_results(account_transactions, broken_field):
+    store, raw, original = account_transactions
+    operation = store.begin_operation(revision=2, account="default", route="/fixture")
+    broken = deepcopy(original)
+    if broken_field == "pending":
+        broken["state"]["learner_erasure"]["default"] = {"epoch": "b" * 32, "status": "pending"}
+        error = StateConflict
+    elif broken_field == "erasure":
+        broken["state"]["learner_erasure"] = {"default": {"status": "invalid"}}
+        error = StateUnavailable
+    else:
+        broken["state"]["account_sessions"]["default"] = None
+        error = StateUnavailable
+    revision = raw.write(broken, revision=2)
+    with pytest.raises(error):
+        store.begin_operation(revision=revision, account="default", route="/fixture")
+    with pytest.raises(error):
+        store.update_learning_session(revision=revision, account="default", operation_id=operation,
+                                      changes={"topic": "Blocked"})
+    assert raw.read() == (broken, revision)
+    assert PostgresLearningControls(store.dsn, store.namespace, store.user_id).snapshot()["admitted_requests"] == 1
+
+
+@pytest.mark.parametrize("action", ["switch", "remove"])
+def test_account_transaction_failure_rolls_back_cancellation_too(account_transactions, monkeypatch, action):
+    store, raw, original = account_transactions
+    operation = store.begin_operation(revision=2, account="default", route="/fixture")
+    save = store._save_account_state_locked
+
+    def fail_after_update(connection, state, revision):
+        save(connection, state, revision)
+        raise StateUnavailable("Fixture failure after coordinated cancellation.")
+
+    monkeypatch.setattr(store, "_save_account_state_locked", fail_after_update)
+    with pytest.raises(StateUnavailable, match="Fixture failure"):
+        if action == "switch":
+            store.switch_account(revision=2, account="default", target="other")
+        else:
+            store.delete_account(revision=2, account="default", target="default", deleted_at="deleted")
+    assert raw.read() == (original, 2)
+    assert not PostgresLearningControls(store.dsn, store.namespace, store.user_id).is_cancelled(operation)
+
+
+def test_account_removal_cancels_only_target_and_noop_cancels_nothing(account_transactions):
+    store, _, _ = account_transactions
+    controls = PostgresLearningControls(store.dsn, store.namespace, store.user_id)
+    active = store.begin_operation(revision=2, account="default", route="/fixture")
+    other = controls.begin("/legacy-fixture", "other")
+    foreign = PostgresLearningControls(store.dsn, store.namespace, "different-owner")
+    foreign_operation = foreign.begin("/legacy-fixture", "other")
+    assert store.switch_account(revision=2, account="default", target="default") == 2
+    assert not controls.is_cancelled(active)
+    store.delete_account(revision=2, account="default", target="other", deleted_at="deleted")
+    assert controls.is_cancelled(other) and not controls.is_cancelled(active)
+    assert not foreign.is_cancelled(foreign_operation)
+
+
+def test_admission_race_with_switch_cannot_leave_live_departed_account_work(account_transactions):
+    store, _, _ = account_transactions
+
+    def change(kind):
+        if kind == "switch":
+            return store.switch_account(revision=2, account="default", target="other")
+        try:
+            return store.begin_operation(revision=2, account="default", route="/fixture")
+        except StateConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        admitted, revision = list(pool.map(change, ("admit", "switch")))
+    snapshot = PostgresLearningControls(store.dsn, store.namespace, store.user_id).snapshot()
+    assert store.read_active_account() == ("other", revision)
+    assert snapshot["admitted_requests"] == (1 if admitted else 0)
+    assert all(operation["status"] == "cancellation_requested" for operation in snapshot["operations"])
+
+
+def test_fences_are_private_immutable_owner_bound_and_follow_operation_retention(account_transactions, postgres):
+    from psycopg.conninfo import make_conninfo
+
+    store, _, _ = account_transactions
+    dsn = make_conninfo(store.dsn, options="-c role=service_role")
+    service = PostgresLearnerTransactions(dsn, store.namespace, store.user_id)
+    operation = service.begin_operation(revision=2, account="default", route="/fixture")
+    result, _ = service.update_learning_session(revision=2, account="default", operation_id=operation,
+                                                changes={"topic": "Service result"})
+    assert result["topic"] == "Service result"
+    postgres(FENCE_SCHEMA.read_text(encoding="utf-8"))
+    for role in ("anon", "authenticated"):
+        denied = postgres(f"SET ROLE {role}; SELECT * FROM public.mammoth_learner_operation_fences", check=False)
+        assert denied.returncode != 0 and "permission denied" in denied.stderr
+    for statement in (
+        "UPDATE public.mammoth_learner_operation_fences SET fence='{}'::jsonb WHERE false",
+        "DELETE FROM public.mammoth_learner_operation_fences WHERE false",
+    ):
+        with pytest.raises(StateUnavailable), database(dsn) as connection:
+            connection.execute(statement)
+    orphan_controls = PostgresLearningControls(dsn, store.namespace, "no-bundle-owner")
+    orphan = orphan_controls.begin("/legacy-fixture", "default")
+    with pytest.raises(StateUnavailable), database(dsn) as connection:
+        connection.execute(
+            "INSERT INTO public.mammoth_learner_operation_fences VALUES(%s,%s,%s,'{}'::jsonb)",
+            (store.namespace, "no-bundle-owner", orphan),
+        )
+    with database(dsn) as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM public.mammoth_learner_operation_fences "
+            "WHERE namespace=%s AND user_id=%s AND operation_id=%s",
+            (store.namespace, store.user_id, operation),
+        ).fetchone()[0] == 1
+    PostgresLearningControls(dsn, store.namespace, store.user_id).finish(operation, "finished")
+    with database(dsn) as connection:
+        connection.execute("DELETE FROM public.mammoth_learning_operations "
+                           "WHERE namespace=%s AND user_id=%s AND id=%s", (store.namespace, store.user_id, operation))
+        assert connection.execute(
+            "SELECT count(*) FROM public.mammoth_learner_operation_fences "
+            "WHERE namespace=%s AND user_id=%s AND operation_id=%s",
+            (store.namespace, store.user_id, operation),
+        ).fetchone()[0] == 0
+
+
+def test_cancellation_waits_for_guarded_publication_to_commit(account_transactions, monkeypatch):
+    from psycopg.conninfo import make_conninfo
+
+    store, _, _ = account_transactions
+    operation = store.begin_operation(revision=2, account="default", route="/fixture")
+    application = "cancel_fixture_" + uuid.uuid4().hex
+    controls = PostgresLearningControls(
+        make_conninfo(store.dsn, application_name=application), store.namespace, store.user_id)
+    entered, proceed = Event(), Event()
+    save = store._save_account_state_locked
+
+    def pause_before_write(connection, state, revision):
+        entered.set()
+        assert proceed.wait(10)
+        return save(connection, state, revision)
+
+    monkeypatch.setattr(store, "_save_account_state_locked", pause_before_write)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        publish = pool.submit(store.update_learning_session, revision=2, account="default",
+                              operation_id=operation, changes={"topic": "Committed before cancellation"})
+        try:
+            assert entered.wait(5)
+            cancel = pool.submit(controls.cancel, operation)
+            with database(store.dsn) as connection:
+                deadline = time.monotonic() + 4
+                waiting = False
+                while time.monotonic() < deadline and not cancel.done():
+                    connection.execute("SELECT pg_stat_clear_snapshot()")
+                    waiting = connection.execute(
+                        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name=%s "
+                        "AND wait_event_type='Lock')", (application,),
+                    ).fetchone()[0]
+                    if waiting:
+                        break
+                    time.sleep(0.05)
+            assert waiting and not cancel.done()
+        finally:
+            proceed.set()
+        result, revision = publish.result(timeout=10)
+        assert cancel.result(timeout=10) == "cancellation_requested"
+    assert result["topic"] == "Committed before cancellation" and revision == 3
+    with pytest.raises(StateConflict):
+        store.update_learning_session(revision=revision, account="default", operation_id=operation,
+                                      changes={"topic": "Late after cancellation"})
+    assert store.read_learning_session(account="default") == (result, revision)
+
+
+def test_failed_session_publication_preserves_state_and_running_operation(account_transactions):
+    store, raw, original = account_transactions
+    operation = store.begin_operation(revision=2, account="default", route="/fixture")
+    with pytest.raises(StateUnavailable):
+        store.update_learning_session(revision=2, account="default", operation_id=operation,
+                                      changes={"topic": "invalid\x00value"})
+    assert raw.read() == (original, 2)
+    snapshot = PostgresLearningControls(store.dsn, store.namespace, store.user_id).snapshot()
+    assert snapshot["admitted_requests"] == 1
+    assert [(entry["id"], entry["status"]) for entry in snapshot["operations"]] == [(operation, "running")]

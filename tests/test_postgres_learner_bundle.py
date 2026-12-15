@@ -167,18 +167,23 @@ def test_unrepresentable_database_json_is_not_reset(postgres, bundle_store):
                     f"WHERE namespace='{bundle_store.namespace}'") == "1"
 
 
-def test_exclusive_namespace_lock_blocks_participating_writes(bundle_store):
+@pytest.mark.parametrize("kind", ["bundle", "controls"])
+def test_exclusive_namespace_lock_blocks_participating_writes(bundle_store, kind):
     from psycopg.conninfo import make_conninfo
+
+    from mammoth_os.postgres_learning_controls import PostgresLearningControls
 
     application = "learner_fixture_" + uuid.uuid4().hex
     writer = PostgresLearnerBundle(
         make_conninfo(bundle_store.dsn, application_name=application),
         bundle_store.namespace, bundle_store.user_id)
+    controls = PostgresLearningControls(writer.dsn, writer.namespace, writer.user_id)
     with database(bundle_store.dsn) as connection:
         connection.execute("BEGIN")
         connection.execute("SELECT pg_advisory_xact_lock(%s)", (migration_lock(bundle_store.namespace),))
         with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(writer.write, sample_bundle(), revision=0)
+            future = (pool.submit(writer.write, sample_bundle(), revision=0) if kind == "bundle"
+                      else pool.submit(controls.begin, "/fixture", "default"))
             try:
                 deadline = time.monotonic() + 4
                 waiting = False
@@ -194,5 +199,10 @@ def test_exclusive_namespace_lock_blocks_participating_writes(bundle_store):
                 assert waiting and not future.done()
             finally:
                 connection.execute("COMMIT")
-            assert future.result(timeout=10) == 1
-    assert bundle_store.read() == (sample_bundle(), 1)
+            result = future.result(timeout=10)
+            if kind == "bundle":
+                assert result == 1
+            else:
+                assert controls.snapshot()["admitted_requests"] == 1
+    assert bundle_store.read() == ((sample_bundle(), 1) if kind == "bundle"
+                                   else ({"state": {}, "drafts": {}, "models": {}}, 0))

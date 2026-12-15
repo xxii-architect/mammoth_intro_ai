@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import threading
 from contextlib import contextmanager
@@ -22,10 +23,30 @@ ACCOUNT_SESSION_FIELDS = (
     "eval_history", "regenerated_exercise", "workspace_epoch", "updated_at",
 )
 LEARNER_CACHE_FIELDS = ("learner_model", "learner_context", "learner_profile", "learner_storage")
+ERASABLE_LEARNING_FIELDS = (
+    "topic", "curriculum_topic", "module_id", "active_module",
+    "curriculum_id", "curriculum", "curriculum_origin", "lesson_id",
+    "current_lesson", "current_exercise", "lesson_plan", "last_submission",
+    "chat_history", "assistant_chat_history", "lesson_history", "study_aids",
+    "learner_profile", "resume_packet", "regenerated_exercise",
+)
 
 
 class WorkspaceStorageError(RuntimeError):
     pass
+
+
+def validate_learner_erasure_records(state):
+    records = state.get("learner_erasure", {})
+    if not isinstance(records, dict) or any(
+        not isinstance(key, str) or not isinstance(value, dict)
+        or set(value) != {"epoch", "status"}
+        or not isinstance(value["epoch"], str) or not re.fullmatch(r"[a-f0-9]{32}", value["epoch"])
+        or value["status"] not in ("pending", "complete")
+        for key, value in records.items()
+    ):
+        raise WorkspaceStorageError("Private adaptation deletion state is invalid.")
+    return records
 
 
 @contextmanager
