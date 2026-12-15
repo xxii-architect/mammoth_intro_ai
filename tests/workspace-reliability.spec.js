@@ -983,6 +983,50 @@ test('owner panel hides tenant-denied execution and honestly shows a disabled pi
   expect(errors).toEqual([])
 })
 
+test('owner panel selects an available profile and recovers when availability changes', async ({ page }) => {
+  let frontendOnly = true
+  const errors = await mount(page, ownerPanel, {
+    '/api/owner-executions/capabilities': () => ({
+      ...ownerCapabilities,
+      profiles: ['python_unittest', 'ui_build'],
+      isolation: {
+        ready: true,
+        reason: 'Reviewed image availability.',
+        profiles: { python_unittest: !frontendOnly, ui_build: frontendOnly },
+        profile_reasons: frontendOnly ? { python_unittest: 'Standard image missing.' } : { ui_build: 'Frontend image missing.' },
+      },
+    }),
+  }, { repo: 'owner/repo' })
+  await page.getByText('Owner isolated validation pilot').click()
+  await expect(page.getByRole('combobox', { name: 'Approved test profile' })).toHaveValue('ui_build')
+  await expect(page.getByRole('button', { name: 'Prepare proposal' })).toBeEnabled()
+  await expect(page.getByRole('list', { name: 'Unavailable validation profiles' })).toContainText('Standard image missing.')
+  frontendOnly = false
+  await page.getByRole('button', { name: 'Refresh isolation and HEAD' }).click()
+  await expect(page.getByRole('combobox', { name: 'Approved test profile' })).toHaveValue('python_unittest')
+  await expect(page.getByRole('button', { name: 'Prepare proposal' })).toBeEnabled()
+  expect(errors).toEqual([])
+})
+
+test('owner panel clears a failed readiness read after explicit refresh without preparing a proposal', async ({ page }) => {
+  let unavailable = true
+  let proposals = 0
+  const errors = await mount(page, ownerPanel, {
+    '/api/owner-executions/capabilities': () => unavailable
+      ? { status: 503, body: '{"error":"Readiness temporarily unavailable."}' }
+      : ownerCapabilities,
+    '/api/owner-executions': () => { proposals++; return { execution: ownerJob } },
+  }, { repo: 'owner/repo' })
+  await page.getByText('Owner isolated validation pilot').click()
+  await expect(page.getByRole('alert')).toContainText('Readiness temporarily unavailable.')
+  unavailable = false
+  await page.getByRole('button', { name: 'Refresh isolation and HEAD' }).click()
+  await expect(page.getByRole('button', { name: 'Prepare proposal' })).toBeEnabled()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(proposals).toBe(0)
+  expect(errors).toEqual([])
+})
+
 test('owner panel submits frozen approval and renders unapplied check evidence on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 })
   let approval

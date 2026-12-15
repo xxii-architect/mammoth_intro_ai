@@ -659,6 +659,13 @@ class OwnerExecution:
         base_sha = head_sha(root) if root is not None else None
         files = snapshot(root, base_sha) if root is not None and any(profiles[name] for name in FRONTEND_PROFILES) else None
         reasons = {}
+        for name in PROFILES:
+            if not profiles[name]:
+                source = frontend if name in FRONTEND_PROFILES else isolation
+                reasons[name] = (
+                    source.get("reason") if not source.get("ready")
+                    else f"Profile {name} is not available in the reviewed image."
+                ) or f"Profile {name} is unavailable."
         for name in FRONTEND_PROFILES:
             if profiles[name]:
                 reason = frontend_profile_reason(files, name, frontend)
