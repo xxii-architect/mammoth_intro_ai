@@ -37,7 +37,19 @@ its controls, and the chrome resets with the authenticated owner. Standalone
 page embeds retain an inline action row. Checks cover a single compact header,
 44px control targets, bounded popovers, Escape/focus return, unchanged drafts,
 real New Chat requests and removal of stale controls after page navigation.
-The history/sidebar consolidation is a separate follow-up slice.
+The same shell now hosts Mammoth Mind's backend-backed saved chats below app
+navigation, with independently scrollable/collapsible sections rather than a
+second left panel. `WorkspaceSidebarContent` portals the existing history
+controller without moving conversation state into App; other pages do not show
+unrelated histories. Standalone ChatPage embeds retain their history panel.
+Browser checks exercise create/open/rename/delete, drafts and active-thread
+restoration across page navigation, explicit read retry, rejected mutations and
+late list/open/create/rename/delete responses after an authenticated owner change.
+Thread changes wait for successful responses; a failed open retains the previous
+conversation. Read errors remain recoverable inside the mobile drawer, which
+supports Escape, focus containment/return and 44px history controls. Closed
+navigation is inert, and the rest of the app is inert while the mobile drawer
+is open. Broader visual/flow polish remains a separate follow-up slice.
 
 The UI CI workflow runs a separate `ui-interactions` job against a
 fixture-configured Vite server and local Monaco assets. It covers the ATLAS,

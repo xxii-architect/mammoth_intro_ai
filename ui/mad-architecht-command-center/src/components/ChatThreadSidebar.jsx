@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
-import { MessageSquare, Trash2, Pencil, Check, X } from 'lucide-react'
-import { api, authorizedFetch } from '../api/client'
+import { MessageSquare, MoreHorizontal, Trash2, Pencil, Check, X } from 'lucide-react'
+import { api } from '../api/client'
+import './workspace-chrome.css'
 
 function formatRelativeTime(iso) {
   if (!iso) return ''
@@ -10,147 +11,179 @@ function formatRelativeTime(iso) {
   if (m < 60) return `${m}m ago`
   const h = Math.floor(m / 60)
   if (h < 24) return `${h}h ago`
-  const d = Math.floor(h / 24)
-  return `${d}d ago`
+  return `${Math.floor(h / 24)}d ago`
 }
 
-const ChatThreadSidebar = forwardRef(function ChatThreadSidebar({ activeThreadId, onSelectThread, onNewThread, scopeUserId }, ref) {
+const ChatThreadSidebar = forwardRef(function ChatThreadSidebar({ activeThreadId, onSelectThread, onDeleteThread, scopeUserId, disabled = false, selectionError = '', onRetrySelection, status = '' }, ref) {
   const [threads, setThreads] = useState([])
-
-  useImperativeHandle(ref, () => ({
-    reload: loadThreads,
-  }))
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
+  const [mutationError, setMutationError] = useState('')
   const [editingId, setEditingId] = useState(null)
   const [editTitle, setEditTitle] = useState('')
+  const [actionsId, setActionsId] = useState(null)
+  const [pending, setPending] = useState(false)
   const editRef = useRef(null)
+  const listRef = useRef(null)
+  const generation = useRef(0)
+  const loadSequence = useRef(0)
+  const returnFocus = useRef(null)
+
+  const focusActions = threadId => {
+    listRef.current?.querySelector(`[data-thread-id="${CSS.escape(threadId)}"] .chat-thread-more`)?.focus()
+  }
 
   const loadThreads = async () => {
+    const owner = generation.current
+    const request = ++loadSequence.current
     setLoading(true)
     setLoadError('')
     try {
       const data = await api('/mammoth/chat/threads')
-      setThreads(Array.isArray(data?.threads) ? data.threads : [])
+      if (!Array.isArray(data?.threads) || !data.threads.every(thread => thread && typeof thread.id === 'string'
+        && thread.id && (thread.title == null || typeof thread.title === 'string'))) {
+        throw new Error('Saved chats returned an invalid response. Please retry.')
+      }
+      if (owner !== generation.current || request !== loadSequence.current) return
+      setThreads(data.threads)
     } catch (error) {
-      setLoadError(error instanceof Error ? error.message : 'Saved chats are temporarily unavailable.')
+      if (owner === generation.current && request === loadSequence.current) {
+        setLoadError(error instanceof Error ? error.message : 'Saved chats are temporarily unavailable.')
+      }
     } finally {
-      setLoading(false)
+      if (owner === generation.current && request === loadSequence.current) setLoading(false)
     }
   }
 
+  useImperativeHandle(ref, () => ({ reload: loadThreads }))
+
   useEffect(() => {
+    setThreads([])
+    setEditingId(null)
+    setActionsId(null)
+    setMutationError('')
+    setPending(false)
     loadThreads()
+    return () => { generation.current += 1 }
   }, [scopeUserId])
 
   useEffect(() => {
-    if (editingId && editRef.current) editRef.current.focus()
-  }, [editingId])
+    if (editingId) editRef.current?.focus()
+    else if (!pending && returnFocus.current) {
+      focusActions(returnFocus.current)
+      returnFocus.current = null
+    }
+  }, [editingId, pending])
 
-  const handleDelete = async (e, threadId) => {
-    e.stopPropagation()
+  const mutateThread = async (thread, deleting) => {
+    const title = editTitle.trim()
+    if (!deleting && !title) {
+      setMutationError('Enter a name for this chat.')
+      editRef.current?.focus()
+      return
+    }
+    const owner = generation.current
+    setPending(true)
+    setMutationError('')
     try {
-      await authorizedFetch(`/mammoth/chat/threads/${threadId}`, { method: 'DELETE' })
-      setThreads(prev => prev.filter(t => t.id !== threadId))
-      if (activeThreadId === threadId) onSelectThread(null)
-    } catch { /* no-op */ }
-  }
-
-  const startEdit = (e, thread) => {
-    e.stopPropagation()
-    setEditingId(thread.id)
-    setEditTitle(thread.title || '')
-  }
-
-  const commitEdit = async (threadId) => {
-    if (!editTitle.trim()) { setEditingId(null); return }
-    try {
-      await authorizedFetch(`/mammoth/chat/threads/${threadId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: editTitle.trim() }),
+      const data = await api(`/mammoth/chat/threads/${encodeURIComponent(thread.id)}`, {
+        method: deleting ? 'DELETE' : 'PATCH',
+        ...(deleting ? {} : { body: { title } }),
       })
-      setThreads(prev => prev.map(t => t.id === threadId ? { ...t, title: editTitle.trim() } : t))
-    } catch { /* no-op */ }
+      if (deleting ? data?.deleted !== thread.id : data?.thread_id !== thread.id || typeof data?.title !== 'string') {
+        throw new Error('Could not confirm the update. Reload saved chats before trying again.')
+      }
+      if (owner !== generation.current) return
+      loadSequence.current += 1
+      setLoading(false)
+      setThreads(current => deleting ? current.filter(item => item.id !== thread.id)
+        : current.map(item => item.id === thread.id ? { ...item, title: data.title } : item))
+      setEditingId(null)
+      setActionsId(null)
+      if (deleting) onDeleteThread(thread.id)
+      if (deleting) listRef.current?.focus()
+      else returnFocus.current = thread.id
+    } catch (error) {
+      if (owner === generation.current) {
+        setMutationError(error instanceof Error ? error.message : 'Could not update this chat. Please retry.')
+      }
+    } finally {
+      if (owner === generation.current) setPending(false)
+    }
+  }
+
+  const cancelEdit = threadId => {
     setEditingId(null)
+    setMutationError('')
+    focusActions(threadId)
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: 'rgba(0,0,0,0.18)', borderRight: '1px solid var(--border)' }}>
-      {/* Thread list */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: '6px 6px' }}>
-        {loading && (
-          <p style={{ fontSize: '0.76rem', color: 'var(--txt-mut)', padding: '12px 8px', margin: 0 }}>Loading…</p>
-        )}
-        {!loading && threads.length === 0 && (
-          <p style={{ fontSize: '0.76rem', color: 'var(--txt-mut)', padding: '12px 8px', margin: 0, lineHeight: 1.6 }}>
-            {loadError || 'No chats yet. Hit New to start your first conversation.'}
-          </p>
-        )}
-        {threads.map((thread) => {
-          const isActive = thread.id === activeThreadId
-          return (
-            <div
-              key={thread.id}
-              onClick={() => onSelectThread(thread.id)}
-              style={{
-                padding: '9px 10px',
-                borderRadius: 9,
-                marginBottom: 3,
-                background: isActive ? 'rgba(77,166,255,0.1)' : 'transparent',
-                border: `1px solid ${isActive ? 'rgba(77,166,255,0.22)' : 'transparent'}`,
-                cursor: 'pointer',
-                position: 'relative',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-                <MessageSquare size={13} color={isActive ? 'var(--photon)' : 'var(--txt-mut)'} style={{ marginTop: 2, flexShrink: 0 }} />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  {editingId === thread.id ? (
-                    <div style={{ display: 'flex', gap: 4 }} onClick={e => e.stopPropagation()}>
-                      <input
-                        ref={editRef}
-                        value={editTitle}
-                        onChange={e => setEditTitle(e.target.value)}
-                        onKeyDown={e => { if (e.key === 'Enter') commitEdit(thread.id); if (e.key === 'Escape') setEditingId(null) }}
-                        style={{ flex: 1, fontSize: '0.78rem', background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.18)', borderRadius: 5, color: 'var(--txt-pri)', padding: '2px 6px', outline: 'none' }}
-                      />
-                      <button onClick={() => commitEdit(thread.id)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#22c55e', padding: 2 }}><Check size={12} /></button>
-                      <button onClick={() => setEditingId(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--txt-mut)', padding: 2 }}><X size={12} /></button>
-                    </div>
-                  ) : (
-                    <div style={{ fontSize: '0.78rem', color: isActive ? 'var(--txt-pri)' : 'var(--txt-sec)', fontWeight: isActive ? 600 : 400, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: 1.4 }}>
-                      {thread.title || 'Conversation'}
-                    </div>
-                  )}
-                  <div style={{ fontSize: '0.64rem', color: 'var(--txt-mut)', marginTop: 2, display: 'flex', gap: 6 }}>
-                    <span>{formatRelativeTime(thread.updated_at)}</span>
-                    {thread.message_count > 0 && <span>· {thread.message_count} msg{thread.message_count !== 1 ? 's' : ''}</span>}
-                  </div>
-                </div>
-              </div>
-
-              {/* Hover actions */}
-              {!editingId && (
-                <div style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', display: 'flex', gap: 3, opacity: 0 }}
-                  className="thread-actions"
-                  onMouseEnter={e => { e.currentTarget.style.opacity = 1 }}
-                >
-                  <button onClick={e => startEdit(e, thread)} title="Rename" style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 5, cursor: 'pointer', color: 'var(--txt-mut)', padding: '3px 4px', display: 'flex', alignItems: 'center' }}>
-                    <Pencil size={10} />
-                  </button>
-                  <button onClick={e => handleDelete(e, thread.id)} title="Delete" style={{ background: 'rgba(239,68,68,0.06)', border: '1px solid rgba(239,68,68,0.18)', borderRadius: 5, cursor: 'pointer', color: '#f87171', padding: '3px 4px', display: 'flex', alignItems: 'center' }}>
-                    <Trash2 size={10} />
-                  </button>
-                </div>
-              )}
+    <div ref={listRef} className="chat-thread-list" tabIndex={-1} aria-label="Saved chat list" aria-busy={loading || pending || Boolean(status)}>
+      {loading && <p className="chat-thread-notice" role="status">Loading saved chats...</p>}
+      {status && <p className="chat-thread-notice" role="status">{status}</p>}
+      {selectionError && <div className="chat-thread-notice" role="alert">
+        <p>{selectionError}</p>
+        <button type="button" className="chat-thread-action" disabled={disabled} onClick={onRetrySelection}>Retry opening chat</button>
+      </div>}
+      {loadError && <div className="chat-thread-notice" role="alert">
+        <p>{loadError}</p>
+        <button type="button" className="chat-thread-action" onClick={loadThreads}>Retry saved chats</button>
+      </div>}
+      {mutationError && <div className="chat-thread-notice" role="alert">
+        <p>{mutationError}</p>
+        <button type="button" className="chat-thread-action" disabled={pending} onClick={() => {
+          setMutationError(''); setEditingId(null); setActionsId(null); loadThreads()
+        }}>Reload saved chats</button>
+      </div>}
+      {!loading && !loadError && threads.length === 0 && <p className="chat-thread-notice">No saved chats yet. Use New Chat to begin.</p>}
+      {threads.map(thread => {
+        const title = thread.title || 'Conversation'
+        const active = thread.id === activeThreadId
+        return (
+          <div key={thread.id} data-thread-id={thread.id} data-active={active} className="chat-thread-row">
+            <div className="chat-thread-line">
+              <button type="button" className="chat-thread-select" disabled={disabled || pending}
+                aria-label={`Open chat: ${title}`} aria-current={active ? 'true' : undefined}
+                onClick={() => onSelectThread(thread.id)}>
+                <MessageSquare size={14} style={{ flexShrink: 0 }} />
+                <span style={{ minWidth: 0 }}>
+                  <span className="chat-thread-title">{title}</span>
+                  <span className="chat-thread-time">{[formatRelativeTime(thread.updated_at), thread.message_count > 0 ? `${thread.message_count} message${thread.message_count === 1 ? '' : 's'}` : ''].filter(Boolean).join(' | ')}</span>
+                </span>
+              </button>
+              <button type="button" className="chat-thread-action chat-thread-more" title="Chat options" aria-label={`Options for chat: ${title}`}
+                disabled={disabled || pending} aria-expanded={actionsId === thread.id}
+                onClick={() => { setActionsId(actionsId === thread.id ? null : thread.id); setMutationError(''); setEditingId(null) }}>
+                <MoreHorizontal size={16} />
+              </button>
             </div>
-          )
-        })}
-      </div>
+            {editingId === thread.id ? (
+              <div className="chat-thread-edit">
+                <input ref={editRef} aria-label="Chat name" maxLength={120} value={editTitle} disabled={pending || disabled}
+                  onChange={event => setEditTitle(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && !pending && !disabled) mutateThread(thread, false)
+                    if (event.key === 'Escape') { event.stopPropagation(); cancelEdit(thread.id) }
+                  }} />
+                <button type="button" className="chat-thread-action" aria-label="Save chat name" disabled={pending || disabled} onClick={() => mutateThread(thread, false)}><Check size={16} /></button>
+                <button type="button" className="chat-thread-action" aria-label="Cancel rename" disabled={pending} onClick={() => cancelEdit(thread.id)}><X size={16} /></button>
+              </div>
+            ) : actionsId === thread.id && (
+              <div className="chat-thread-actions" onKeyDown={event => {
+                if (event.key === 'Escape') { event.stopPropagation(); setActionsId(null); focusActions(thread.id) }
+              }}>
+                <button type="button" className="chat-thread-action" aria-label={`Rename chat: ${title}`} disabled={disabled || pending}
+                  onClick={() => { setEditingId(thread.id); setEditTitle(title); setMutationError('') }}><Pencil size={14} /> Rename</button>
+                <button type="button" className="chat-thread-action" aria-label={`Delete chat: ${title}`} disabled={disabled || pending}
+                  onClick={() => mutateThread(thread, true)}><Trash2 size={14} /> Delete</button>
+              </div>
+            )}
+          </div>
+        )
+      })}
     </div>
   )
-}
-)
+})
 
 export default ChatThreadSidebar
