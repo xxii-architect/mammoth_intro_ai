@@ -443,6 +443,19 @@ def update_learner_model(
     storage_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     state = load_learner_model(user_id, storage_path=storage_path)
+    _apply_learning_result(state, lesson=lesson, exercise=exercise, result=result, topic=topic, metadata=metadata)
+    return save_learner_model(state, storage_path=storage_path)
+
+
+def _apply_learning_result(
+    state: dict[str, Any],
+    *,
+    lesson: dict[str, Any] | None = None,
+    exercise: dict[str, Any] | None = None,
+    result: dict[str, Any] | None = None,
+    topic: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     concept = _resolve_concept(lesson=lesson, exercise=exercise, topic=topic)
     passed = bool((result or {}).get("passed"))
     raw_result = (result or {}).get("result") if isinstance(result, dict) else None
@@ -497,7 +510,7 @@ def update_learner_model(
         "timestamp": _now_iso(),
     })
     state["recent_outcomes"] = state["recent_outcomes"][-12:]
-    return save_learner_model(state, storage_path=storage_path)
+    return state
 
 
 def _derive_adaptive_coaching(

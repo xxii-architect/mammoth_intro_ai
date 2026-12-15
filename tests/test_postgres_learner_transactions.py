@@ -1,3 +1,4 @@
+import json
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +17,7 @@ from test_postgres_learner_bundle import (
     stores as run_stores_fixture,
 )
 
+from mammoth_os import learner_model
 from mammoth_os.learning_controls import LearningLimitReached
 from mammoth_os.learning_workspace import workspace_snapshot
 from mammoth_os.postgres import database
@@ -1006,6 +1008,197 @@ def test_account_writes_roll_back_state_audit_and_cancellation_on_database_error
     assert not PostgresLearningControls(store.dsn, store.namespace, store.user_id).is_cancelled(operation)
 
 
+def test_result_transaction_matches_local_model_and_commits_caches_together(account_transactions, tmp_path, monkeypatch):
+    store, raw, original = account_transactions
+    before = deepcopy(original)
+    before["models"]["default"]["extension"] = {"retain": True}
+    revision = raw.write(before, revision=2)
+    operation = store.begin_operation(revision=revision, account="default", route="/fixture")
+    monkeypatch.setattr(learner_model, "_now_iso", lambda: "2026-12-14T22:00:00+00:00")
+    (tmp_path / "atlas_learner_model.json").write_text(json.dumps(before["models"]["default"]), encoding="utf-8")
+    result = {"passed": True, "feedback": "Evidence"}
+    lesson = {"title": "Evidence"}
+    local = learner_model.update_learner_model(
+        "workspace:default", lesson=lesson, result=result, topic="Evidence", storage_path=str(tmp_path))
+    revision = store.record_learning_result(
+        revision=revision, account="default", operation_id=operation, result=result, lesson=lesson,
+        topic="Evidence", changes={"topic": "Evidence", "last_submission": result})
+    after, actual_revision = raw.read()
+    model = after["models"]["default"]
+    assert model == local and revision == actual_revision == 4
+    state, session = after["state"], after["state"]["account_sessions"]["default"]
+    for field in ("last_submission", "topic", "learner_model", "learner_context", "learner_profile", "learner_storage"):
+        assert state[field] == session[field]
+    assert state["learner_model"] == model
+    assert state["learner_profile"]["attempts"] == model["attempts"]
+    assert state["learner_storage"] == learner_model.learner_storage_scope(store.user_id, "workspace:default")
+    assert session["extension"] == before["state"]["account_sessions"]["default"]["extension"]
+    assert state["account_sessions"]["other"] == before["state"]["account_sessions"]["other"]
+    assert after["models"]["other"] == before["models"]["other"] and after["drafts"] == before["drafts"]
+
+
+def test_adaptation_save_is_model_only_and_preserves_unknown_extensions(account_transactions):
+    store, raw, original = account_transactions
+    before = deepcopy(original)
+    before["models"]["default"]["extension"] = {"retain": True}
+    revision = raw.write(before, revision=2)
+    operation = store.begin_operation(revision=revision, account="default", route="/fixture")
+    model = deepcopy(before["models"]["default"])
+    model["mastery"]["evidence"] = 0.8
+    revision = store.save_adaptation(revision=revision, account="default", operation_id=operation, model=model)
+    after, actual_revision = raw.read()
+    assert revision == actual_revision == 4
+    assert after["models"]["default"] == model
+    assert after["state"] == before["state"] and after["drafts"] == before["drafts"]
+    for replacement in ({}, {"retain": False}, {"retain": 1}):
+        broken = deepcopy(model)
+        if replacement:
+            broken["extension"] = replacement
+        else:
+            broken.pop("extension")
+        with pytest.raises(StateConflict):
+            store.save_adaptation(revision=revision, account="default", operation_id=operation, model=broken)
+    assert raw.read() == (after, revision)
+
+
+@pytest.mark.parametrize("kind", ["adaptation", "result"])
+@pytest.mark.parametrize("change", ["cancelled", "finished", "epoch", "pending", "unfenced"])
+def test_model_writes_require_live_current_fenced_operation(account_transactions, kind, change):
+    store, raw, original = account_transactions
+    operation = store.begin_operation(revision=2, account="default", route="/fixture")
+    controls = PostgresLearningControls(store.dsn, store.namespace, store.user_id)
+    revision = 2
+    if change == "cancelled":
+        controls.cancel(operation)
+    elif change == "finished":
+        controls.finish(operation, "finished")
+    elif change == "unfenced":
+        operation = controls.begin("/legacy-fixture", "default")
+    else:
+        newer = deepcopy(original)
+        if change == "epoch":
+            newer["state"]["learning_erasure_epoch"] = "changed"
+        else:
+            newer["state"]["learner_erasure"]["default"] = {"epoch": "c" * 32, "status": "pending"}
+        revision = raw.write(newer, revision=revision)
+    before = raw.read()
+    with pytest.raises(StateConflict):
+        if kind == "adaptation":
+            store.save_adaptation(revision=revision, account="default", operation_id=operation,
+                                  model=original["models"]["default"])
+        else:
+            store.record_learning_result(revision=revision, account="default", operation_id=operation,
+                                         result={"passed": True}, changes={"topic": "Stale"})
+    assert raw.read() == before
+
+
+@pytest.mark.parametrize("kind", ["adaptation", "result"])
+@pytest.mark.parametrize("damaged", [None, {"user_id": "workspace:other"}, {"user_id": "workspace:default", "mastery": []}])
+def test_null_or_corrupt_saved_models_are_not_initialized_or_overwritten(account_transactions, kind, damaged):
+    store, raw, original = account_transactions
+    broken = deepcopy(original)
+    broken["models"]["default"] = damaged
+    revision = raw.write(broken, revision=2)
+    operation = store.begin_operation(revision=revision, account="default", route="/fixture")
+    with pytest.raises(StateUnavailable):
+        if kind == "adaptation":
+            store.save_adaptation(revision=revision, account="default", operation_id=operation,
+                                  model=original["models"]["default"])
+        else:
+            store.record_learning_result(revision=revision, account="default", operation_id=operation,
+                                         result={"passed": True}, changes={})
+    assert raw.read() == (broken, revision)
+
+
+def test_result_initializes_only_absent_model_without_touching_local_storage(account_transactions, monkeypatch):
+    store, raw, original = account_transactions
+    before = deepcopy(original)
+    del before["models"]["default"]
+    revision = raw.write(before, revision=2)
+    operation = store.begin_operation(revision=revision, account="default", route="/fixture")
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("PostgreSQL model transactions must not use local model storage.")
+
+    monkeypatch.setattr(learner_model, "load_learner_model", forbidden)
+    monkeypatch.setattr(learner_model, "save_learner_model", forbidden)
+    revision = store.record_learning_result(revision=revision, account="default", operation_id=operation,
+                                           result={"passed": True}, changes={}, topic="Evidence")
+    after, _ = raw.read()
+    assert after["models"]["default"]["attempts"] == 1
+    assert after["models"]["default"]["user_id"] == "workspace:default"
+    assert after["models"]["default"]["mastery"]["evidence"] == pytest.approx(0.62)
+    assert after["drafts"] == before["drafts"] and after["models"]["other"] == before["models"]["other"]
+    assert revision == 4
+
+
+def test_coverage_only_result_retains_mastery_confidence_and_pacing(account_transactions):
+    store, raw, original = account_transactions
+    before = deepcopy(original)
+    model = before["models"]["default"]
+    model.update(confidence={"evidence": 0.6}, onboarding={
+        "experience_level": "advanced", "preferred_pacing": "gentle", "learning_style": "guided"})
+    revision = raw.write(before, revision=2)
+    operation = store.begin_operation(revision=revision, account="default", route="/fixture")
+    store.record_learning_result(revision=revision, account="default", operation_id=operation,
+                                 result={"passed": True, "mastery_evidence": False},
+                                 changes={"topic": "Evidence"}, topic="Evidence")
+    after, _ = raw.read()
+    assert after["models"]["default"]["mastery"] == model["mastery"]
+    assert after["models"]["default"]["confidence"] == model["confidence"]
+    assert after["state"]["learner_context"]["preferred_pacing"] == "gentle"
+    assert after["state"]["learner_context"]["starting_level"] == "advanced"
+    assert after["state"]["learner_context"]["latest_mastery_delta"] == 0
+
+
+def test_invalid_proposed_models_and_result_payloads_cannot_write(account_transactions):
+    store, raw, original = account_transactions
+    operation = store.begin_operation(revision=2, account="default", route="/fixture")
+    for model in (None, {"user_id": "workspace:other"},
+                  {"user_id": "workspace:default", "mastery": {"x": float("inf")}},
+                  {**original["models"]["default"], "extension": ("lossy",)}):
+        with pytest.raises(ValueError):
+            store.save_adaptation(revision=2, account="default", operation_id=operation, model=model)
+    for change in (
+        {"result": {}}, {"result": {"passed": "true"}}, {"result": {"passed": True, "mastery_evidence": 1}},
+        {"changes": {"learner_model": {}}}, {"changes": {"topic": float("nan")}},
+        {"metadata": {"error_fingerprint": []}}, {"metadata": []}, {"lesson": []}, {"topic": []},
+    ):
+        args = {"result": {"passed": True}, "changes": {}, **change}
+        with pytest.raises(ValueError):
+            store.record_learning_result(revision=2, account="default", operation_id=operation, **args)
+    assert raw.read() == (original, 2)
+
+
+@pytest.mark.parametrize("kind", ["adaptation", "result"])
+def test_model_writes_are_owner_namespace_account_and_revision_scoped(account_transactions, kind):
+    store, raw, original = account_transactions
+    operation = store.begin_operation(revision=2, account="default", route="/fixture")
+    calls = [(store, 1, "default"), (store, 2, "other")]
+    calls.extend((PostgresLearnerTransactions(store.dsn, namespace, owner), 2, "default")
+                 for namespace, owner in ((store.namespace, "different-owner"),
+                                          (store.namespace + "-other", store.user_id)))
+    for target, revision, account in calls:
+        with pytest.raises(StateConflict):
+            if kind == "adaptation":
+                model = {**original["models"]["default"], "user_id": f"workspace:{account}"}
+                target.save_adaptation(revision=revision, account=account, operation_id=operation, model=model)
+            else:
+                target.record_learning_result(revision=revision, account=account, operation_id=operation,
+                                              result={"passed": True}, changes={})
+    assert raw.read() == (original, 2)
+
+
+def test_result_database_failure_cannot_partially_save_models_or_caches(account_transactions):
+    store, raw, original = account_transactions
+    operation = store.begin_operation(revision=2, account="default", route="/fixture")
+    with pytest.raises(StateUnavailable):
+        store.record_learning_result(revision=2, account="default", operation_id=operation,
+                                     result={"passed": True}, changes={"topic": "invalid\x00value"})
+    assert raw.read() == (original, 2)
+    assert not PostgresLearningControls(store.dsn, store.namespace, store.user_id).is_cancelled(operation)
+
+
 def test_competing_creation_and_metadata_update_have_one_complete_winner(account_transactions):
     store, raw, original = account_transactions
 
@@ -1034,3 +1227,32 @@ def test_competing_creation_and_metadata_update_have_one_complete_winner(account
         assert after["state"]["active_account_id"] == "default"
         assert "third" not in after["state"]["accounts"]
         assert after["state"]["tier"] == after["state"]["accounts"]["default"]["tier"] == "pro"
+
+
+def test_competing_result_and_draft_have_one_complete_winner(account_transactions):
+    store, raw, original = account_transactions
+    workspace, revision = store.read_workspace(account="default")
+    operation = store.begin_operation(revision=revision, account="default", route="/fixture")
+
+    def update(kind):
+        try:
+            if kind == "result":
+                store.record_learning_result(revision=revision, account="default", operation_id=operation,
+                                             result={"passed": True}, changes={"topic": "Completed"})
+            else:
+                write_draft(store, workspace, revision, lesson_response="Concurrent draft")
+            return kind
+        except StateConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(update, ("result", "draft")))
+    assert results.count(None) == 1
+    after, actual_revision = raw.read()
+    assert actual_revision == revision + 1
+    if results[0]:
+        assert after["state"]["learner_model"] == after["models"]["default"]
+        assert after["state"]["account_sessions"]["default"]["learner_model"] == after["models"]["default"]
+        assert after["drafts"] == original["drafts"]
+    else:
+        assert after["models"] == original["models"] and after["state"] == original["state"]

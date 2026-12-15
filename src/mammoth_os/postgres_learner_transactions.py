@@ -1,10 +1,11 @@
-"""Unwired revision-bound learner drafts and workspace account transitions."""
+"""Unwired revision-bound learner drafts, accounts and learning-result writes."""
 
 import json
 import re
 import uuid
 from copy import deepcopy
 
+from . import learner_model
 from .learning_workspace import (
     ACCOUNT_SESSION_FIELDS,
     ERASABLE_LEARNING_FIELDS,
@@ -63,7 +64,7 @@ def _active_account(state):
 
 
 class PostgresLearnerTransactions:
-    """Scoped draft and account operations, not a runtime storage backend."""
+    """Scoped draft, account and learning operations; not a runtime storage backend."""
 
     def __init__(self, dsn, namespace, user_id):
         self._store = PostgresLearnerBundle(dsn, namespace, user_id)
@@ -207,11 +208,14 @@ class PostgresLearnerTransactions:
             state["account_collections_epoch"] = uuid.uuid4().hex
             return self._save_account_state_locked(connection, state, revision)
 
-    def _locked_account_state(self, connection, account, revision):
+    def _locked_bundle(self, connection, account, revision):
         if type(revision) is not int or revision < 1:
             raise ValueError("A positive learner bundle revision is required.")
         bundle, _ = self._locked_snapshot(connection, account, revision)
-        return bundle["state"]
+        return bundle
+
+    def _locked_account_state(self, connection, account, revision):
+        return self._locked_bundle(connection, account, revision)["state"]
 
     def _save_account_state_locked(self, connection, state, revision):
         row = connection.execute(
@@ -362,6 +366,105 @@ class PostgresLearnerTransactions:
                 session[key] = value
             new_revision = self._save_account_state_locked(connection, state, revision)
             return self._session_fields(state, account), new_revision
+
+    def _saved_model(self, bundle, account):
+        if account not in bundle["models"]:
+            return None
+        previous = bundle["models"][account]
+        try:
+            learner_model.validate_saved_learner_model(previous, f"workspace:{account}")
+        except learner_model.LearnerStorageError as exc:
+            raise StateUnavailable("Saved private adaptation is invalid; no model was overwritten.") from exc
+        return previous
+
+    def save_adaptation(self, *, revision, account, operation_id, model):
+        try:
+            learner_model.validate_saved_learner_model(model, f"workspace:{account}")
+        except learner_model.LearnerStorageError as exc:
+            raise ValueError("The proposed private adaptation is invalid.") from exc
+        model = json.loads(_validate_bundle({"state": {}, "drafts": {}, "models": {account: model}}))["models"][account]
+        with self._transaction() as connection:
+            bundle = self._locked_bundle(connection, account, revision)
+            self._require_live_operation(connection, bundle["state"], account, operation_id)
+            previous = self._saved_model(bundle, account)
+            if previous is not None:
+                extensions = set(previous) - set(learner_model.DEFAULT_LEARNER_MODEL)
+                if any(
+                    key not in model
+                    or json.dumps(model[key], sort_keys=True, allow_nan=False)
+                    != json.dumps(previous[key], sort_keys=True, allow_nan=False)
+                    for key in extensions
+                ):
+                    raise StateConflict("Unknown model extensions require review before modification.")
+            bundle["models"][account] = model
+            row = connection.execute(
+                "UPDATE public.mammoth_learner_bundles SET models=%s::jsonb,revision=revision+1 "
+                "WHERE namespace=%s AND user_id=%s AND revision=%s RETURNING revision",
+                (json.dumps(bundle["models"], ensure_ascii=True, allow_nan=False),
+                 self.namespace, self.user_id, revision),
+            ).fetchone()
+            if row is None:
+                raise StateConflict("Saved learner data changed; no adaptation update was confirmed.")
+            return row[0]
+
+    def _store_model_caches(self, bundle, account, model, topic):
+        state = bundle["state"]
+        session = state.setdefault("account_sessions", {}).setdefault(account, {})
+        context = learner_model.build_learner_context(model, topic=topic or state.get("topic"))
+        caches = {
+            "learner_model": model, "learner_context": context,
+            "learner_storage": learner_model.learner_storage_scope(self.user_id, f"workspace:{account}"),
+            "learner_profile": {
+                "streak": context["streak"], "attempts": context["attempts"],
+                "recommended_difficulty": context["recommended_difficulty"],
+                "preferred_pacing": context["preferred_pacing"],
+            },
+        }
+        for key, value in caches.items():
+            state[key] = deepcopy(value)
+            session[key] = deepcopy(value)
+        bundle["models"][account] = model
+
+    def record_learning_result(self, *, revision, account, operation_id, result,
+                               changes, lesson=None, exercise=None, topic=None, metadata=None):
+        if (not isinstance(result, dict) or type(result.get("passed")) is not bool
+                or "mastery_evidence" in result and type(result["mastery_evidence"]) is not bool
+                or not isinstance(changes, dict) or not set(changes).issubset(_LEARNING_SESSION_FIELDS)
+                or any(value is not None and not isinstance(value, dict) for value in (lesson, exercise, metadata))
+                or topic is not None and not isinstance(topic, str)
+                or metadata is not None and metadata.get("error_fingerprint") is not None
+                and not isinstance(metadata["error_fingerprint"], str)):
+            raise ValueError("An assessed boolean outcome and supported learning session changes are required.")
+        payload = {"result": result, "changes": changes, "lesson": lesson, "exercise": exercise,
+                   "topic": topic, "metadata": metadata}
+        payload = json.loads(_validate_bundle({"state": payload, "drafts": {}, "models": {}}))["state"]
+        with self._transaction() as connection:
+            bundle = self._locked_bundle(connection, account, revision)
+            state = bundle["state"]
+            self._session_fields(state, account)
+            self._require_live_operation(connection, state, account, operation_id)
+            model = learner_model._ensure_model_shape(deepcopy(self._saved_model(bundle, account)), f"workspace:{account}")
+            learner_model._apply_learning_result(
+                model, lesson=payload["lesson"], exercise=payload["exercise"],
+                result=payload["result"], topic=payload["topic"], metadata=payload["metadata"])
+            model["last_updated"] = learner_model._now_iso()
+            learner_model.validate_saved_learner_model(model, f"workspace:{account}")
+            session = state.setdefault("account_sessions", {}).setdefault(account, {})
+            for key, value in payload["changes"].items():
+                state[key] = deepcopy(value)
+                session[key] = deepcopy(value)
+            self._store_model_caches(bundle, account, model, payload["topic"])
+            _validate_bundle(bundle)
+            row = connection.execute(
+                "UPDATE public.mammoth_learner_bundles SET state=%s::jsonb,models=%s::jsonb,revision=revision+1 "
+                "WHERE namespace=%s AND user_id=%s AND revision=%s RETURNING revision",
+                (json.dumps(state, ensure_ascii=True, allow_nan=False),
+                 json.dumps(bundle["models"], ensure_ascii=True, allow_nan=False),
+                 self.namespace, self.user_id, revision),
+            ).fetchone()
+            if row is None:
+                raise StateConflict("Saved learner data changed; no learning result was confirmed.")
+            return row[0]
 
     def _active_workspace_state(self, bundle, account):
         state = bundle["state"]
