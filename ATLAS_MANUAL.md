@@ -1344,6 +1344,10 @@ this is not an additional browser sandbox or a hostile-code VM. Browser-only
 limits are 1024 MB memory, 256 MB each for work/tmp storage, a 64 MB per-file limit
 for Chromium shared-memory files, 256 PIDs and 600 seconds per phase. Existing
 profiles retain their limits. No extra container privileges are granted.
+The run-loop validation tool allows both baseline and candidate phases plus
+300 seconds for probes and cleanup. Its outer deadline is twice the largest
+configured phase limit (at least 600 seconds) plus that overhead; this does not
+raise individual container limits or remove cancellation or approval checks.
 
 UI JSX/TSX/CSS changes conservatively require an `acceptance` object containing
 nonempty `expected_behavior` and `regression_tests` arrays, plus an edit to a
@@ -1385,6 +1389,10 @@ files; connected clones have a separate Sync action. A new run can refresh
 owner status through its tool without a manual panel refresh. Frozen proposals
 keep their original base; changed HEAD requires fresh preparation and approval.
 Applied owner branches do not move the selected checkout.
+The panel selects an available profile if its current selection becomes
+unavailable, but never prepares or approves a proposal automatically. Unavailable
+profiles include a reason. An explicit successful readiness refresh clears the
+previous read error; unavailable profiles remain blocked.
 For managed validated/applied goals, the runtime queues approvals from fresh
 receipts; model decisions cannot call run/apply with guessed execution identities.
 Failed checks require a corrected candidate against committed source, a new job

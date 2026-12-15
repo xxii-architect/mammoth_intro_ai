@@ -23,6 +23,9 @@ def register_owner_execution_tools(
     record_execution: Callable[[dict, str], Awaitable[None]] | None = None,
     record_started: Callable[[dict, str], None] | None = None,
 ) -> None:
+    browser_timeout = max(600, service.frontend_executor.timeout if service.frontend_executor else 0)
+    validation_timeout = 2 * max(browser_timeout, service.executor.timeout) + 300
+
     def tool_job(job: dict) -> dict:
         # Preserve the approval identity within the run-loop's bounded result envelope.
         return {**{key: value for key, value in job.items() if key not in {"patch", "baseline", "candidate"}},
@@ -132,9 +135,11 @@ def register_owner_execution_tools(
     ))
     registry.register(ToolSpec(
         name="owner_execution_run",
-        description="Run frozen owner proposal baseline and candidate tests in disposable Docker isolation. Explicit approval is mandatory. No host fallback, merge or push. Allow up to 360 seconds including image probes and cleanup.",
+        description=("Run frozen owner proposal baseline and candidate tests in disposable Docker isolation. "
+                     "Explicit approval is mandatory. No host fallback, merge or push. "
+                     f"Allow up to {validation_timeout} seconds for both phases, image probes and cleanup."),
         input_schema={"type": "object", "required": ["execution_id", "approval_digest"], "additionalProperties": False,
                       "properties": {"execution_id": {"type": "string", "maxLength": 32},
                                      "approval_digest": {"type": "string", "minLength": 64, "maxLength": 64}}},
-        tier=TIER_EXEC, handler=execute, trace_kind="ran", admin_only=True, needs_repo=True, timeout_s=360,
+        tier=TIER_EXEC, handler=execute, trace_kind="ran", admin_only=True, needs_repo=True, timeout_s=validation_timeout,
     ))

@@ -161,6 +161,27 @@ def test_tool_receipts_keep_bounded_failure_details_without_losing_approval_iden
     assert receipt["failure_excerpts"]["baseline"]["truncated"] is True
 
 
+@pytest.mark.parametrize("standard_timeout,frontend_timeout", [(60, 120), (60, 700), (900, 120)])
+def test_owner_tool_deadline_allows_both_phases_and_cleanup(tmp_path, standard_timeout, frontend_timeout):
+    executor = FakeExecutor()
+    executor.timeout = standard_timeout
+    frontend = FakeExecutor()
+    frontend.timeout = frontend_timeout
+    service = OwnerExecution(tmp_path / "jobs", executor, enabled=True, frontend_executor=frontend)
+    registry = ToolRegistry()
+    register_owner_execution_tools(registry, service)
+    assert registry.get("owner_execution_run").timeout_s >= 2 * max(standard_timeout, frontend_timeout, 600) + 300
+
+
+def test_disabled_pilot_explains_every_unavailable_profile(tmp_path):
+    service = OwnerExecution(tmp_path / "jobs", FakeExecutor(), enabled=False)
+    isolation = service.capabilities()["isolation"]
+    assert not isolation["ready"]
+    assert not any(isolation["profiles"].values())
+    assert set(isolation["profile_reasons"]) == set(PROFILES)
+    assert all(isolation["profile_reasons"].values())
+
+
 @pytest.mark.parametrize("mode", ["120000", "160000"])
 @pytest.mark.parametrize("excluded", [True, False])
 def test_snapshot_excludes_environment_entries_but_rejects_source_links(repository, mode, excluded):
@@ -182,7 +203,9 @@ def test_snapshot_excludes_environment_entries_but_rejects_source_links(reposito
 def test_prepare_rejects_unavailable_profile_without_freezing(repository, tmp_path):
     executor = FakeExecutor()
     service = OwnerExecution(tmp_path / "jobs", executor, enabled=True)
-    assert service.capabilities()["isolation"]["profiles"]["node_test"] is False
+    capabilities = service.capabilities()
+    assert capabilities["isolation"]["profiles"]["node_test"] is False
+    assert "reviewed image" in capabilities["isolation"]["profile_reasons"]["node_test"]
     with pytest.raises(ExecutionError, match="unavailable in the pinned image") as error:
         service.prepare(repository, "owner/repo", "owner", [{"path": "app.py", "content": "x"}],
                         base_sha=head_sha(repository), profile="node_test")
