@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import math
@@ -13,6 +14,13 @@ from mammoth_os.learning_controls import check_cancelled
 
 class LearnerStorageError(RuntimeError):
     """Saved adaptation cannot be safely read or confirmed written."""
+
+
+def learner_storage_scope(owner: str, user_id: str) -> dict[str, Any]:
+    """Derive the existing storage namespace; this does not establish ownership."""
+    key = hashlib.sha256(json.dumps([owner, user_id], ensure_ascii=True).encode("utf-8")).hexdigest()
+    return {"contract": "mammoth.learner-storage.v1", "scope_key": key,
+            "legacy_imported": False, "legacy_ownership": "unverified_not_imported"}
 
 
 def _model_transaction(handler):
@@ -383,6 +391,11 @@ def _read_model_record(user_id: str, storage_path: Optional[str]) -> Optional[Di
     except (OSError, ValueError) as exc:
         logging.getLogger(__name__).exception("Learner model could not be read")
         raise LearnerStorageError("Saved learner adaptation could not be read; it has not been reset.") from exc
+    return validate_saved_learner_model(raw, user_id)
+
+
+def validate_saved_learner_model(raw: Any, user_id: str) -> dict[str, Any]:
+    """Validate without normalizing away stored extension fields."""
     try:
         _validate_model_record(raw, user_id)
         state = _ensure_model_shape(raw, user_id)

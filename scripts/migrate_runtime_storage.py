@@ -16,6 +16,38 @@ ATTEMPT_FIELDS = ("id", "day", "provider", "model", "started_at", "finished_at",
 OPERATION_FIELDS = ("id", "route", "account_id", "status", "started_at", "finished_at")
 
 
+def read_local_controls(controls_file, user_id):
+    if not controls_file.is_file():
+        raise ValueError("Reviewed learning-controls source must exist.")
+    with closing(sqlite3.connect(controls_file.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute("BEGIN")
+        tables = {row["name"] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'"
+        )}
+        expected = {
+            "policy": {"id", "daily_limit"},
+            "usage": {"day", "admitted"},
+            "operations": set(OPERATION_FIELDS),
+        }
+        if tables != set(expected) or any(
+            {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")} != columns
+            for table, columns in expected.items()
+        ):
+            raise ValueError("Unknown learning-controls tables or columns require operator review.")
+        policies = connection.execute("SELECT id,daily_limit FROM policy").fetchall()
+        if len(policies) != 1 or policies[0]["id"] != 1:
+            raise ValueError("Learning request policy is missing or ambiguous.")
+        controls = {
+            "daily_limit": policies[0]["daily_limit"],
+            "usage": [dict(row) for row in connection.execute("SELECT day,admitted FROM usage ORDER BY day")],
+            "operations": [dict(row) for row in connection.execute("SELECT * FROM operations ORDER BY started_at,id")],
+        }
+    validate({"contract": CONTRACT, "user_id": user_id, "runs": [], "daily_tokens": None,
+              "attempts": [], "learning_controls": controls}, user_id)
+    return controls
+
+
 def local_snapshot(user_id, runs_dir, ledger_file, controls_file=None):
     runs = []
     if not runs_dir.is_dir() or not ledger_file.is_file():
@@ -36,19 +68,7 @@ def local_snapshot(user_id, runs_dir, ledger_file, controls_file=None):
     snapshot = {"contract": CONTRACT, "user_id": user_id, "runs": runs,
                 "daily_tokens": policy[0], "attempts": attempts}
     if controls_file is not None:
-        if not controls_file.is_file():
-            raise ValueError("Reviewed learning-controls source must exist.")
-        with closing(sqlite3.connect(controls_file.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
-            connection.row_factory = sqlite3.Row
-            connection.execute("BEGIN")
-            policy = connection.execute("SELECT daily_limit FROM policy WHERE id=1").fetchone()
-            if policy is None:
-                raise ValueError("Learning request policy is missing.")
-            snapshot["learning_controls"] = {
-                "daily_limit": policy[0],
-                "usage": [dict(row) for row in connection.execute("SELECT day,admitted FROM usage ORDER BY day")],
-                "operations": [dict(row) for row in connection.execute("SELECT * FROM operations ORDER BY started_at,id")],
-            }
+        snapshot["learning_controls"] = read_local_controls(controls_file, user_id)
     validate(snapshot, user_id)
     return snapshot
 
