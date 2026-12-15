@@ -96,13 +96,12 @@ class ATLASSession:
         if result.get("status") != "ok":
             raise RuntimeError(f"CurriculumAgent failed: {result}")
 
-        self.curriculum = result["curriculum"]
-        if "quality" in self.curriculum and not self.curriculum["quality"].get("ready"):
+        curriculum = result["curriculum"]
+        if not tutor_delivery.curriculum_readiness(curriculum)["ready"]:
             raise RuntimeError("Curriculum is a draft: lesson authoring did not meet teaching-readiness checks. Review or regenerate it before starting.")
-        self._curriculum_id = self.curriculum["curriculum_id"]
 
         # 2. Pick lesson (clamp indices to avoid IndexError)
-        modules: List[Dict] = self.curriculum.get("modules", [])
+        modules: List[Dict] = curriculum.get("modules", [])
         if not modules:
             raise RuntimeError("CurriculumAgent returned no modules.")
         module = modules[min(module_idx, len(modules) - 1)]
@@ -110,9 +109,6 @@ class ATLASSession:
         if not lessons:
             raise RuntimeError(f"Module {module_idx} has no lessons.")
         lesson = lessons[min(lesson_idx, len(lessons) - 1)]
-        self.current_lesson = lesson
-        self._lesson_id = lesson["lesson_id"]
-        tutor_delivery.touch_lesson(self.lesson_telemetry, self._lesson_id)
 
         # 3. Generate exercises
         lesson_prefers_llm = str(lesson.get("exercise_generation_mode") or lesson.get("generation_mode") or "").strip().lower() in {"llm", "llm_preferred"}
@@ -123,16 +119,28 @@ class ATLASSession:
             difficulty=difficulty,
             learner_context=learner_context,
         )
-        self.current_exercise = exercises[0]
-        self._difficulty = difficulty
-        self._learner_context = dict(learner_context or {})
-
-        return {
-            **self.current_exercise,
+        if not exercises:
+            raise RuntimeError("Exercise generation returned no exercises.")
+        curriculum_id = curriculum["curriculum_id"]
+        lesson_id = lesson["lesson_id"]
+        exercise = exercises[0]
+        context = dict(learner_context or {})
+        snapshot = {
+            **exercise,
             "lesson": lesson,
-            "curriculum_id": self._curriculum_id,
-            "lesson_id": self._lesson_id,
+            "curriculum_id": curriculum_id,
+            "lesson_id": lesson_id,
         }
+        self.curriculum = curriculum
+        self._curriculum_id = curriculum_id
+        self.current_lesson = lesson
+        self._lesson_id = lesson_id
+        self.current_exercise = exercise
+        self._difficulty = difficulty
+        self._learner_context = context
+        tutor_delivery.touch_lesson(self.lesson_telemetry, lesson_id)
+
+        return snapshot
 
     def start_curriculum(
         self, curriculum: Dict[str, Any], *, difficulty: str = "beginner",
