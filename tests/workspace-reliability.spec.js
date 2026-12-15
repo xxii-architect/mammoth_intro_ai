@@ -262,6 +262,77 @@ async function mount(page, component, payloads = {}, { authFailure = false, stal
   return errors
 }
 
+for (const width of [320, 390, 768, 1280]) {
+  test(`shared header keeps chat simple without removing controls at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const newChats = []
+    const errors = await mount(page, 'App', {
+      '/api/entitlements': { admin_controls_enabled: true, tier: 'pro' },
+      '/api/buildlog': [], '/api/logsale': [], '/api/notes': [],
+      '/api/approvals': [], '/api/tasks': [], '/api/activity': [],
+      '/api/mammoth/chat/history': { chat_history: [] },
+      '/api/mammoth/chat/threads': request => {
+        if (request.method() !== 'POST') return { threads: [] }
+        newChats.push(request.postDataJSON())
+        return { thread_id: 'fresh-thread' }
+      },
+      '/api/runtime/status': { state: 'blocked', recommendation: 'Fixture provider unavailable.' },
+    })
+    if (width < 768) await page.getByRole('button', { name: 'Toggle navigation' }).click()
+    await page.locator('nav').first().getByRole('button', { name: 'Mammoth Mind', exact: true }).click()
+    const header = page.getByRole('banner', { name: 'Workspace header' })
+    await expect(header.getByRole('button', { name: 'New Chat', exact: true })).toBeVisible()
+    const options = header.getByRole('button', { name: 'More chat options' })
+    await expect(options).toBeVisible()
+    await expect(page.locator('.workspace-standalone-header')).toHaveCount(0)
+    await expect(page.getByRole('combobox', { name: 'Mammoth Mind assistant' })).toHaveCount(0)
+    expect(await header.getByRole('button').count()).toBeLessThanOrEqual(6)
+    expect((await header.boundingBox()).height).toBeLessThanOrEqual(64)
+    for (const button of await header.getByRole('button').all()) {
+      const bounds = await button.boundingBox()
+      expect(bounds.width).toBeGreaterThanOrEqual(44)
+      expect(bounds.height).toBeGreaterThanOrEqual(44)
+    }
+    await header.getByRole('button', { name: 'Runtime blocked', exact: true }).click()
+    await expect(page.getByRole('dialog', { name: 'MammothOS runtime' })).toContainText('Fixture provider unavailable.')
+    await header.getByRole('button', { name: 'Runtime blocked', exact: true }).click()
+    const input = page.getByRole('textbox', { name: 'Message MammothOS' })
+    await input.fill('Keep this unsent question.')
+    await options.click()
+    const dialog = page.getByRole('dialog', { name: 'Chat options' })
+    const tools = dialog.getByRole('button', { name: 'Use tools', exact: true })
+    await expect(tools).toBeFocused()
+    await tools.click()
+    await expect(tools).toHaveAttribute('aria-pressed', 'false')
+    await dialog.getByRole('combobox', { name: 'Mammoth Mind assistant' }).selectOption('coding_agent')
+    await dialog.getByRole('combobox', { name: 'Coding task' }).selectOption('refactor_code')
+    await expect(dialog.getByRole('button', { name: 'Toggle chat history sidebar' })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: /Show repo & run details/ })).toBeVisible()
+    const bounds = await dialog.boundingBox()
+    expect(bounds.x).toBeGreaterThanOrEqual(0)
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width)
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(900)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(options).toBeFocused()
+    await expect(input).toHaveValue('Keep this unsent question.')
+    await expect(page.getByLabel('Conversation mode')).toHaveText('Coding Agent · Direct chat')
+    await options.click()
+    await expect(dialog.getByRole('combobox', { name: 'Coding task' })).toHaveValue('refactor_code')
+    await page.keyboard.press('Escape')
+    await header.getByRole('button', { name: 'New Chat', exact: true }).click()
+    await expect.poll(() => newChats.length).toBe(1)
+    expect(newChats[0].agent_id).toBe('coding_agent')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await page.screenshot({ path: test.info().outputPath(`shared-header-${width}.png`) })
+    if (width < 768) await header.getByRole('button', { name: 'Toggle navigation' }).click()
+    await page.locator('nav').first().getByRole('button', { name: 'Notes', exact: true }).click()
+    await expect(header.getByRole('button', { name: 'More chat options' })).toHaveCount(0)
+    await expect(header.getByRole('button', { name: 'New Chat', exact: true })).toHaveCount(0)
+    expect(errors).toEqual([])
+  })
+}
+
 const ownerPanel = 'components/agent-workspace/OwnerExecutionPanel'
 
 const notification = { id: 'notice-one', title: 'Saved review', body: 'Your review is available.', read: false, type: 'info' }
@@ -519,10 +590,10 @@ test('Mammoth Mind recursive review is opt-in and does not add a toolbar row', a
     },
   })
   await page.getByRole('button', { name: 'More chat options' }).click()
-  const toggle = page.getByRole('menuitemcheckbox', { name: /Recursive review/ })
-  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  const toggle = page.getByRole('button', { name: /Recursive review/ })
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
   await toggle.click()
-  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true')
   await page.getByRole('button', { name: 'More chat options' }).click()
   await page.getByRole('textbox').last().fill('Compare these approaches.')
   await page.getByRole('button', { name: 'Send', exact: true }).click()
@@ -1167,8 +1238,10 @@ test('legacy chat confidence is not resurrected from old history or provider hea
 
 test('Classic reasoning failures remain visible without a completion toast', async ({ page }) => {
   const errors = await mount(page, 'pages/ChatPage')
-  await page.getByRole('button', { name: 'Agent', exact: true }).click()
-  await page.getByRole('combobox', { name: 'Mammoth Mind lane' }).selectOption('reasoning_agent')
+  await page.getByRole('button', { name: 'More chat options' }).click()
+  await page.getByRole('button', { name: 'Use tools', exact: true }).click()
+  await page.getByRole('combobox', { name: 'Mammoth Mind assistant' }).selectOption('reasoning_agent')
+  await page.keyboard.press('Escape')
   const reply = 'Reasoning could not be generated. Retry when a model provider is available.'
   await page.route('**/api/mammoth/chat/stream', route => route.fulfill({
     contentType: 'text/event-stream',
@@ -1570,7 +1643,8 @@ for (const width of [375, 1280]) {
     await mount(page, 'pages/ChatPage', {
       '/mammoth/chat/threads': { threads: [] },
     })
-    const lane = page.getByRole('combobox', { name: 'Mammoth Mind lane' })
+    await page.getByRole('button', { name: 'More chat options' }).click()
+    const lane = page.getByRole('combobox', { name: 'Mammoth Mind assistant' })
     await expect(lane).toBeVisible()
     await expect(lane).toHaveCSS('background-color', 'rgb(13, 17, 23)')
     await expect(lane).toHaveCSS('color', 'rgb(226, 232, 240)')
@@ -2120,7 +2194,7 @@ test(`chat feed gets most of a ${width}x${height} screen with a one-row toolbar 
   await expect(input).toBeVisible()
   await page.evaluate(async () => { await document.fonts.ready })
   await expect.poll(() => page.evaluate(() => {
-    const sidebar = document.querySelector('[aria-label="Toggle chat history sidebar"]').getBoundingClientRect()
+    const sidebar = document.querySelector('[aria-label="New Chat"]').getBoundingClientRect()
     const options = document.querySelector('[aria-label="More chat options"]').getBoundingClientRect()
     return Math.abs((sidebar.y + sidebar.height / 2) - (options.y + options.height / 2))
   })).toBeLessThanOrEqual(6)
@@ -2141,7 +2215,7 @@ test(`chat feed gets most of a ${width}x${height} screen with a one-row toolbar 
 })
 }
 
-test('chat templates open from the composer or by typing a slash, and the options menu holds details and delete', async ({ page }) => {
+test('chat templates open from the composer or by typing a slash, and chat options hold details and delete', async ({ page }) => {
   const errors = await mount(page, 'pages/ChatPage', { '/mammoth/chat/threads': { threads: [] } })
   const input = page.getByRole('textbox', { name: 'Message MammothOS' })
   await page.getByRole('button', { name: 'Prompt templates' }).click()
@@ -2163,18 +2237,18 @@ test('chat templates open from the composer or by typing a slash, and the option
   await input.fill('hello there')
   await expect(dialog).toHaveCount(0)
   await page.getByRole('button', { name: 'More chat options' }).click()
-  const menu = page.getByRole('menu', { name: 'Chat options' })
-  await expect(menu.getByRole('menuitem', { name: /Show repo & run details/ })).toBeVisible()
-  await expect(menu.getByRole('menuitem', { name: /Delete Chat/ })).toHaveCount(0)
-  await menu.getByRole('menuitem', { name: /Show repo & run details/ }).click()
+  const menu = page.getByRole('dialog', { name: 'Chat options' })
+  await expect(menu.getByRole('button', { name: /Show repo & run details/ })).toBeVisible()
+  await expect(menu.getByRole('button', { name: /Delete Chat/ })).toHaveCount(0)
+  await menu.getByRole('button', { name: /Show repo & run details/ }).click()
   await expect(menu).toHaveCount(0)
   await expect(page.getByText('Routing Snapshot', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Collapse rail' }).click()
   await expect(page.getByText('Routing Snapshot', { exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: 'More chat options' }).click()
-  await expect(page.getByRole('menuitem', { name: /Show repo & run details/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Show repo & run details/ })).toBeVisible()
   await page.mouse.click(5, 5)
-  await expect(page.getByRole('menu', { name: 'Chat options' })).toHaveCount(0)
+  await expect(page.getByRole('dialog', { name: 'Chat options' })).toHaveCount(0)
   expect(errors).toEqual([])
 })
 

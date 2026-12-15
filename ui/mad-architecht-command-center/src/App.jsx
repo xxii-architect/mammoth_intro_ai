@@ -18,6 +18,7 @@ import GuideStepPanel from './components/GuideStepPanel'
 import LoginPage from './pages/LoginPage'
 import First15MinutesModal from './components/First15MinutesModal'
 import { useOnboardingState } from './lib/onboardingState'
+import WorkspaceChrome from './components/WorkspaceChrome'
 
 const HomePage = lazy(() => import('./pages/HomePage'))
 const AgentPage = lazy(() => import('./pages/AgentPage'))
@@ -461,7 +462,7 @@ const LESSON_SURFACE_PAGES = new Set(['lessons', 'atlas', 'flashcards', 'lessonn
 
 // Header pill + quick panel for Mammoth Mind. Alongside the full chat page it uses
 // the agent chat backend; everywhere else it uses the page-aware tutor backend.
-function MammothMindPill({ currentPage, isMobile = false, setPage }) {
+function MammothMindPill({ currentPage, isMobile = false, compact = isMobile, setPage }) {
   const isMammothMindSurface = currentPage === 'chat'
   const [open, setOpen] = useState(false)
   const [input, setInput] = useState('')
@@ -587,7 +588,7 @@ function MammothMindPill({ currentPage, isMobile = false, setPage }) {
         title={open ? 'Close Mammoth Mind' : 'Open Mammoth Mind'}
         style={{
           display: 'inline-flex', alignItems: 'center', gap: 7,
-          height: 30, padding: isMobile ? '0 10px' : '0 13px 0 9px', borderRadius: 999,
+          height: 30, padding: compact ? '0 10px' : '0 13px 0 9px', borderRadius: 999,
           background: open ? 'rgba(var(--mm-color-agent-rgb),0.22)' : 'rgba(var(--mm-color-agent-rgb),0.12)',
           border: `1px solid ${open ? 'rgba(var(--mm-color-agent-rgb),0.6)' : 'rgba(var(--mm-color-agent-rgb),0.32)'}`,
           color: 'var(--txt-pri)', fontSize: '0.74rem', fontWeight: 600, letterSpacing: '0.01em',
@@ -595,7 +596,7 @@ function MammothMindPill({ currentPage, isMobile = false, setPage }) {
         }}
       >
         <LogoMark src={BRANDING.atlasLogo} alt="" fallback="🐘" size={18} />
-        {!isMobile && 'Mammoth Mind'}
+        {!compact && 'Mammoth Mind'}
       </button>
 
       {open && (
@@ -775,6 +776,7 @@ export default function App() {
   const [showOnboardingModal, setShowOnboardingModal] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 768)
   const isMobile = useIsMobile()
+  const compactHeader = useIsMobile('(max-width: 1199px)')
   const [adminAccess, setAdminAccess] = useState(null)
   const [entitlements, setEntitlements] = useState(null)
   const [backendWarning, setBackendWarning] = useState('')
@@ -992,43 +994,49 @@ export default function App() {
       </div>
 
       {/* Main Content */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-        <div style={{ padding: isMobile ? '10px' : '12px 16px', borderBottom: '1px solid rgba(255,255,255,0.06)', display: 'flex', alignItems: 'center', gap: 8 }}>
-          <button
-            onClick={() => setSidebarOpen(!sidebarOpen)}
-            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--txt-sec)', fontSize: '1rem', padding: 4, flexShrink: 0 }}
-            title="Toggle sidebar"
-          >
-            <PanelLeft size={18} />
-          </button>
-          <span style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--txt-pri)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {NAV.find(n => n.id === page)?.label || 'MammothOS'}
-          </span>
-          {canAccessProjectTools && !isMobile && (
-            <span style={{ marginLeft: 'auto', fontSize: '0.66rem', color: 'var(--mm-color-agent-default)', fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase' }}>
-              {isAdminHost ? 'Admin View' : 'Operator Access'}
-            </span>
-          )}
-          <div style={{ marginLeft: canAccessProjectTools && !isMobile ? 8 : 'auto', display: 'flex', alignItems: 'center', gap: isMobile ? 6 : 8, flexShrink: 0 }}>
-            <MammothMindPill currentPage={page} isMobile={isMobile} setPage={setPage} />
-            <RuntimeStatusBanner title="MammothOS runtime" header mobile={isMobile} />
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        <WorkspaceChrome
+          key={user?.id || 'local'}
+          title={NAV.find(n => n.id === page)?.label || 'MammothOS'}
+          navigation={
+            <button
+              type="button"
+              className="workspace-header-toggle"
+              onClick={() => setSidebarOpen(!sidebarOpen)}
+              style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--txt-sec)', fontSize: '1rem', padding: 4, flexShrink: 0 }}
+              title="Toggle sidebar"
+              aria-label="Toggle navigation"
+              aria-expanded={sidebarOpen}
+            >
+              <PanelLeft size={18} />
+            </button>
+          }
+          utilities={<>
+            {canAccessProjectTools && !compactHeader && (
+              <span style={{ fontSize: '0.66rem', color: 'var(--mm-color-agent-default)', fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
+                {isAdminHost ? 'Admin View' : 'Operator Access'}
+              </span>
+            )}
+            <MammothMindPill currentPage={page} isMobile={isMobile} compact={compactHeader} setPage={setPage} />
+            <RuntimeStatusBanner title="MammothOS runtime" header mobile={compactHeader} />
             <NotificationsDropdown />
+          </>}
+        >
+          {backendWarning && (
+            <div style={{ padding: '10px 16px', borderBottom: '1px solid rgba(248,113,113,0.25)', background: 'rgba(248,113,113,0.08)', color: '#fecaca', fontSize: '0.76rem', lineHeight: 1.45 }}>
+              {backendWarning}
+            </div>
+          )}
+          <div style={{ flex: 1, overflow: 'auto', background: 'var(--shell)' }}>
+            <PageMemoryProvider key={user?.id || 'local'} owner={user?.id || 'local'}>
+              <RenderBoundary key={`${user?.id || 'local'}:${page}`}>
+                <Suspense fallback={<div style={{ padding: 28, color: 'var(--txt-sec)' }}>Loading page…</div>}>
+                  {gate ? <AccessPreviewPage gate={gate} entitlements={entitlements} setPage={setPage} /> : <PageComponent setPage={setPage} />}
+                </Suspense>
+              </RenderBoundary>
+            </PageMemoryProvider>
           </div>
-        </div>
-        {backendWarning && (
-          <div style={{ padding: '10px 16px', borderBottom: '1px solid rgba(248,113,113,0.25)', background: 'rgba(248,113,113,0.08)', color: '#fecaca', fontSize: '0.76rem', lineHeight: 1.45 }}>
-            {backendWarning}
-          </div>
-        )}
-        <div style={{ flex: 1, overflow: 'auto', background: 'var(--shell)' }}>
-          <PageMemoryProvider key={user?.id || 'local'} owner={user?.id || 'local'}>
-            <RenderBoundary key={`${user?.id || 'local'}:${page}`}>
-              <Suspense fallback={<div style={{ padding: 28, color: 'var(--txt-sec)' }}>Loading page…</div>}>
-                {gate ? <AccessPreviewPage gate={gate} entitlements={entitlements} setPage={setPage} /> : <PageComponent setPage={setPage} />}
-              </Suspense>
-            </RenderBoundary>
-          </PageMemoryProvider>
-        </div>
+        </WorkspaceChrome>
       </div>
 
     </div>

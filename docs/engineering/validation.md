@@ -23,6 +23,22 @@ the [Paths SDK guide](../public/mammoth_paths_sdk_guide.md).
 
 ## Workspace browser gate
 
+The shared workspace header is exercised in `workspace-reliability.spec.js`
+at 320, 390, 768 and 1280px. Mammoth Mind keeps New Chat and Chat options in
+that header instead of adding another toolbar. Chat options contains assistant
+selection, tool mode, coding tasks, saved chats, recursive review, run details
+and deletion when available. The current assistant/mode remains readable beside
+the composer. Runtime state and notifications stay accessible in the header;
+compact runtime icons retain an accessible status label and full details.
+
+`WorkspaceHeaderActions` portals page-owned controls into `WorkspaceChrome`;
+conversation state and handlers stay in the page. Unmounting a page removes
+its controls, and the chrome resets with the authenticated owner. Standalone
+page embeds retain an inline action row. Checks cover a single compact header,
+44px control targets, bounded popovers, Escape/focus return, unchanged drafts,
+real New Chat requests and removal of stale controls after page navigation.
+The history/sidebar consolidation is a separate follow-up slice.
+
 The UI CI workflow runs a separate `ui-interactions` job against a
 fixture-configured Vite server and local Monaco assets. It covers the ATLAS,
 artifact, upload and workspace-reliability suites, and rejects focused,
