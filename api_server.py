@@ -71,7 +71,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
-from mammoth_os.learner_model import build_learner_context, build_lesson_plan, load_learner_model, save_learner_model, set_onboarding_profile, update_learner_model
+from mammoth_os.learner_model import build_learner_context, build_lesson_plan, learner_storage_scope, load_learner_model, save_learner_model, set_onboarding_profile, update_learner_model
 from mammoth_os.runtime_contracts import build_observability_run, build_runtime_notice, new_trace_id
 from mammoth_os.rag_retrieval import get_retriever
 from mammoth_os import tutor_delivery
@@ -4731,12 +4731,8 @@ def _atlas_user_id(state: Dict[str, Any]) -> str:
 
 
 def _learner_storage_scope(user_id: str) -> Dict[str, Any]:
-    import hashlib
-
     owner = str(_REQUEST_USER_ID.get() or "local")
-    key = hashlib.sha256(json.dumps([owner, user_id], ensure_ascii=True).encode("utf-8")).hexdigest()
-    return {"contract": "mammoth.learner-storage.v1", "scope_key": key,
-            "legacy_imported": False, "legacy_ownership": "unverified_not_imported"}
+    return learner_storage_scope(owner, user_id)
 
 
 def _learner_storage_path(user_id: str) -> str:

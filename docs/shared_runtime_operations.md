@@ -533,6 +533,65 @@ Rollback refuses identities that would collide under legacy filename
 normalization. Do not activate partial restores or discard fences to bypass a
 conflict. Backups contain private conversation content; protect them accordingly.
 
+## Offline learner-source recovery (no activation)
+
+`scripts\backup_learner_source.py` inventories reviewed local learner sources,
+backs up one owner's state/drafts/scoped adaptation models, verifies checksums
+and record shapes, and restores those records into a **new** directory. It does
+not import into PostgreSQL, change the runtime backend, or authorize activation.
+Run rehearsals on synthetic fixtures first. No command stops writers for you:
+`--confirm-quiesced` is an operator acknowledgment, not a lock or live check.
+
+Independently establish ownership before supplying owner and account IDs.
+Legacy owner filenames normalize identifiers and can collide; matching names
+or hashes are not proof of ownership. Include independently identified removed
+accounts, including accounts no longer in saved state. Orphan model hashes
+cannot establish their owner or account.
+
+For a quiesced source directory, a private reviewed inventory file contains
+exactly these fields (identifiers below are examples):
+
+```json
+{"owners": {"reviewed-owner": ["removed-account"]}, "reviewed_curricula": []}
+```
+
+```powershell
+$env:PYTHONPATH="$PWD\src"
+python scripts\backup_learner_source.py inventory --state-dir C:\private\atlas_state --inventory-file C:\private\reviewed-owners.json --confirm-quiesced
+python scripts\backup_learner_source.py backup --user-id REVIEWED_OWNER --state-file C:\private\atlas_state\atlas_state_REVIEWED_OWNER.json --backup C:\private\learner-before --confirm-quiesced
+python scripts\backup_learner_source.py verify --user-id REVIEWED_OWNER --backup C:\private\learner-before
+python scripts\backup_learner_source.py restore-fresh --user-id REVIEWED_OWNER --backup C:\private\learner-before --restore-dir C:\private\learner-restored
+```
+
+Use the actual normalized legacy state filename, not the uppercase placeholder.
+Supply additional reviewed accounts with repeated `--account-id` options on
+backup. Inventory requires every owner state file to be accounted for and every
+existing curriculum filename to be explicitly listed in `reviewed_curricula`.
+It rejects owner collisions, unknown state/draft/model files, unclassified
+top-level entries, symlinks, controls WAL files and possible interrupted writes.
+Recognized lock sidecars are allowed but never prove that writers have stopped.
+Existing controls databases are inspected read-only: unknown tables/columns,
+unreviewed account IDs and unfinished operations block inventory rather than
+being silently omitted. Reconcile such records under a separate reviewed plan;
+do not delete them merely to pass this check.
+
+Inventory does **not** create a backup. The per-owner backup preserves unknown
+JSON fields, reviewed drafts/models and pending erasure fences. It excludes
+separate curricula, controls databases, linked notes, uploads, artifacts,
+provider records, prior backups and all other external sources; arrange their
+separate reviewed backups. Backup alone cannot discover unattributed model
+directories. Neither command establishes complete source coverage or ownership.
+
+Targets must be new private directories. The manifest is written last; a
+missing manifest means backup creation is incomplete. Restore rereads and
+compares all restored records before writing `restore-complete.json`; a missing
+marker means the restore is partial and must not be used. Existing destinations
+are never overwritten. These files contain private learner data: configure
+filesystem ACLs explicitly on Windows and use operator-approved protected
+storage. The SHA-256 checksum is not encryption, a signature, authenticity
+verification or an erasure certificate. Local fixture success does not prove
+hosted backups, writer quiescence, rollback or multi-replica readiness.
+
 ## Replica boundary and verification
 
 This release is **not independent-replica readiness**. Generic JSON RPCs and the

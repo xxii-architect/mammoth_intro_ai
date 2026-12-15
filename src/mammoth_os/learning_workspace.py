@@ -92,6 +92,10 @@ def read_workspace(path: Path):
         return {}
     except ValueError as exc:
         raise WorkspaceStorageError("Saved learning workspace is invalid; it has not been overwritten.") from exc
+    return validate_workspace_record(saved)
+
+
+def validate_workspace_record(saved):
     if (not isinstance(saved, dict) or not isinstance(saved.get("values"), dict)
             or type(saved.get("revision")) is not int or saved["revision"] < 1
             or not isinstance(saved.get("exercise_key"), str)):
