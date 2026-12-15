@@ -69,6 +69,7 @@ export default function RuntimeStatusBanner({ title = 'Runtime status', compact 
           onClick={() => setExpanded(value => !value)}
           aria-expanded={expanded}
           aria-haspopup="dialog"
+          aria-label={`Runtime ${statusLabel.toLowerCase()}`}
           title={`Runtime ${statusLabel.toLowerCase()}${activeProvider ? ` · ${activeProvider}` : ''}`}
           style={{
             display: 'inline-flex', alignItems: 'center', gap: 6, height: 30,
@@ -80,8 +81,8 @@ export default function RuntimeStatusBanner({ title = 'Runtime status', compact 
         >
           <StatusIcon size={13} />
           {!mobile && <span>Runtime</span>}
-          <span style={{ textTransform: 'uppercase', letterSpacing: '0.06em' }}>{statusLabel}</span>
-          {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+          {!mobile && <span style={{ textTransform: 'uppercase', letterSpacing: '0.06em' }}>{statusLabel}</span>}
+          {!mobile && (expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />)}
         </button>
         {expanded && (
           <div

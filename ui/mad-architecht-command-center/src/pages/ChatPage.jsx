@@ -17,6 +17,7 @@ import FileAttachmentPanel from '../components/FileAttachmentPanel'
 import { TrustBadgeRow } from '../components/TrustSurfaces'
 import RepoSourcesPanel from '../components/RepoSourcesPanel'
 import MessageRating, { isRateable, messageFeedbackKey } from '../components/MessageRating'
+import { WorkspaceHeaderActions } from '../components/WorkspaceChrome'
 
 const TASK_CARD_STORAGE_KEY = 'mammoth_chat_task_cards_v1'
 
@@ -89,17 +90,19 @@ const QUICK_ACTIONS = [
 const TOOLBAR_ICON_BUTTON = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 36, height: 36, borderRadius: 8, border: '1px solid var(--border)', background: 'rgba(255,255,255,0.04)', color: 'var(--txt-sec)', cursor: 'pointer', flexShrink: 0 }
 const TOOLBAR_ICON_ACTIVE = { border: '1px solid rgba(77,166,255,0.35)', background: 'rgba(77,166,255,0.08)', color: 'var(--photon)' }
 const MENU_ITEM = { display: 'flex', alignItems: 'center', gap: 10, width: '100%', textAlign: 'left', padding: '8px 10px', borderRadius: 8, border: 'none', background: 'transparent', color: 'var(--txt-pri)', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer' }
-const VISUALLY_HIDDEN = { position: 'absolute', width: 1, height: 1, padding: 0, margin: -1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap', border: 0 }
 const COMPOSER_MAX_HEIGHT = 220
 
-function useDismissable(open, ref, setOpen) {
+function useDismissable(open, ref, setOpen, triggerRef) {
   useEffect(() => {
     if (!open) return undefined
     const onPointerDown = (event) => {
       if (ref.current && !ref.current.contains(event.target)) setOpen(false)
     }
     const onKeyDown = (event) => {
-      if (event.key === 'Escape') setOpen(false)
+      if (event.key === 'Escape') {
+        setOpen(false)
+        triggerRef?.current?.focus()
+      }
     }
     document.addEventListener('mousedown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
@@ -107,7 +110,7 @@ function useDismissable(open, ref, setOpen) {
       document.removeEventListener('mousedown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown)
     }
-  }, [open, ref, setOpen])
+  }, [open, ref, setOpen, triggerRef])
 }
 
 const SLASH_ACTIONS = [
@@ -598,6 +601,7 @@ export default function ChatPage({ setPage }) {
   const threadSidebarRef = useRef(null)
   const templatesRef = useRef(null)
   const moreMenuRef = useRef(null)
+  const moreMenuTriggerRef = useRef(null)
   const composerInputRef = useRef(null)
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
   const bottomRef = useRef(null)
@@ -1362,7 +1366,16 @@ export default function ChatPage({ setPage }) {
   }
 
   useDismissable(Boolean(quickActionsOpen), templatesRef, setQuickActionsOpen)
-  useDismissable(moreMenuOpen, moreMenuRef, setMoreMenuOpen)
+  useDismissable(moreMenuOpen, moreMenuRef, setMoreMenuOpen, moreMenuTriggerRef)
+
+  useEffect(() => {
+    if (moreMenuOpen) moreMenuRef.current?.querySelector('[role="dialog"] button')?.focus()
+  }, [moreMenuOpen])
+
+  const closeChatOptions = () => {
+    setMoreMenuOpen(false)
+    moreMenuTriggerRef.current?.focus()
+  }
 
   useLayoutEffect(() => {
     const el = composerInputRef.current
@@ -1416,58 +1429,7 @@ export default function ChatPage({ setPage }) {
 
       <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'grid', gridTemplateColumns: showInlineRightRail ? 'minmax(0, 2.3fr) minmax(340px, 1fr)' : 'minmax(0, 1fr)', gridTemplateRows: 'minmax(0, 1fr)', gap: 18 }}>
         <div className="glass-card-solid" style={{ display: 'flex', flexDirection: 'column', minHeight: 360, height: '100%', boxSizing: 'border-box', overflow: 'hidden' }}>
-          <div style={{ padding: isMobile ? '6px 8px' : '8px 12px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              title="Toggle chat history sidebar"
-              aria-label="Toggle chat history sidebar"
-              aria-pressed={threadSidebarOpen}
-              onClick={() => setThreadSidebarOpen(p => !p)}
-              style={{ ...TOOLBAR_ICON_BUTTON, ...(threadSidebarOpen ? TOOLBAR_ICON_ACTIVE : {}) }}
-            >
-              <PanelLeft size={15} />
-            </button>
-            <h1 style={isMobile ? VISUALLY_HIDDEN : { fontSize: '0.95rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8, margin: 0, whiteSpace: 'nowrap' }}>
-              <Bot size={16} color="var(--photon)" /> MammothOS Chat
-            </h1>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', marginLeft: 'auto', minWidth: 0, flex: isMobile ? 1 : undefined }}>
-              <button
-                type="button"
-                onClick={toggleAgentMode}
-                aria-pressed={agentMode}
-                aria-label={agentMode ? 'Agent' : 'Classic'}
-                title={agentMode ? 'Agent mode: plans, uses tools, and shows a live trace' : 'Classic mode: single-shot chat response'}
-                style={{ display: 'flex', alignItems: 'center', gap: 6, height: 36, padding: isMobile ? '0 10px' : '0 11px', borderRadius: 8, border: `1px solid ${agentMode ? 'var(--mm-color-agent-default, #c8794a)' : 'var(--border)'}`, background: agentMode ? 'var(--mm-color-agent-soft, rgba(200,121,74,0.12))' : 'rgba(255,255,255,0.04)', color: agentMode ? 'var(--mm-color-agent-default, #c8794a)' : 'var(--txt-sec)', cursor: 'pointer', fontSize: '0.76rem', fontWeight: 600 }}
-              >
-                <Workflow size={13} />{!isMobile && (agentMode ? 'Agent' : 'Classic')}
-              </button>
-              <label className="workspace-select-field" style={isMobile ? { flex: '1 1 140px' } : undefined}>
-                {!isMobile && <span className="workspace-select-label">Lane</span>}
-                <select
-                  className="workspace-select"
-                  aria-label="Mammoth Mind lane"
-                  style={isMobile ? { width: '100%' } : undefined}
-                  value={agentId}
-                  onChange={(e) => setAgentId(e.target.value)}
-                >
-                  {AGENT_OPTIONS.map((option) => (
-                    <option key={option.id} value={option.id}>{option.label}</option>
-                  ))}
-                </select>
-              </label>
-              {agentId === 'coding_agent' && (
-                <select
-                  className="workspace-select"
-                  aria-label="Coding task"
-                  value={codingIntent}
-                  onChange={(e) => setCodingIntent(e.target.value)}
-                >
-                  <option value="patch_existing">Patch Existing Files</option>
-                  <option value="generate_code">Generate Code</option>
-                  <option value="refactor_code">Refactor Code</option>
-                  <option value="analyze_codebase">Analyze Codebase</option>
-                </select>
-              )}
+          <WorkspaceHeaderActions title="Mammoth Mind">
               <button
                 type="button"
                 onClick={() => createThread()}
@@ -1475,31 +1437,83 @@ export default function ChatPage({ setPage }) {
                 title="New Chat — start a fresh thread (saved chats stay in history)"
                 style={{ display: 'flex', alignItems: 'center', gap: 6, height: 36, padding: isMobile ? '0 10px' : '0 11px', borderRadius: 8, border: '1px solid rgba(var(--mm-color-system-rgb),0.35)', background: 'var(--mm-color-system-soft)', color: 'var(--photon)', cursor: 'pointer', fontSize: '0.76rem', fontWeight: 600 }}
               >
-                <Plus size={14} />{!isMobile && 'New Chat'}
+                <Plus size={14} /><span className="workspace-action-label">New Chat</span>
               </button>
               <div ref={moreMenuRef} style={{ position: 'relative' }}>
                 <button
+                  ref={moreMenuTriggerRef}
                   type="button"
                   onClick={() => setMoreMenuOpen((prev) => !prev)}
                   aria-label="More chat options"
-                  aria-haspopup="menu"
+                  aria-haspopup="dialog"
                   aria-expanded={moreMenuOpen}
-                  title="Recursive review, repo & run details, delete chat"
+                  title="Chat options: assistant, tools, history and run details"
                   style={{ ...TOOLBAR_ICON_BUTTON, ...(moreMenuOpen || showRightRail ? TOOLBAR_ICON_ACTIVE : {}) }}
                 >
                   <MoreHorizontal size={16} />
                 </button>
                 {moreMenuOpen && (
                   <div
-                    role="menu"
+                    role="dialog"
                     aria-label="Chat options"
-                    style={{ position: 'absolute', top: 'calc(100% + 6px)', right: 0, zIndex: 45, minWidth: 230, padding: 6, borderRadius: 12, border: '1px solid var(--border)', background: 'rgba(10,14,22,0.98)', boxShadow: '0 18px 40px rgba(0,0,0,0.45)', display: 'grid', gap: 2 }}
+                    className="chat-options"
                   >
+                    <strong style={{ fontSize: '0.82rem', padding: '4px 8px' }}>Chat options</strong>
+                    <button
+                      type="button"
+                      aria-label="Use tools"
+                      aria-pressed={agentMode}
+                      onClick={toggleAgentMode}
+                      style={MENU_ITEM}
+                    >
+                      <Workflow size={14} />
+                      <span style={{ display: 'grid' }}>
+                        <span>Use tools: {agentMode ? 'On' : 'Off'}</span>
+                        <span className="chat-options-help" style={{ fontWeight: 400 }}>Plan and use tools, or switch off for direct chat.</span>
+                      </span>
+                    </button>
+                    <label className="workspace-select-field">
+                      <span className="workspace-select-label">Assistant</span>
+                      <select
+                        className="workspace-select"
+                        aria-label="Mammoth Mind assistant"
+                        value={agentId}
+                        onChange={(e) => setAgentId(e.target.value)}
+                      >
+                        {AGENT_OPTIONS.map((option) => (
+                          <option key={option.id} value={option.id}>{option.label}</option>
+                        ))}
+                      </select>
+                    </label>
+                    {agentId === 'coding_agent' && (
+                      <label className="workspace-select-field">
+                        <span className="workspace-select-label">Coding task</span>
+                        <select
+                          className="workspace-select"
+                          aria-label="Coding task"
+                          value={codingIntent}
+                          onChange={(e) => setCodingIntent(e.target.value)}
+                        >
+                          <option value="patch_existing">Patch Existing Files</option>
+                          <option value="generate_code">Generate Code</option>
+                          <option value="refactor_code">Refactor Code</option>
+                          <option value="analyze_codebase">Analyze Codebase</option>
+                        </select>
+                      </label>
+                    )}
+                    <button
+                      type="button"
+                      aria-label="Toggle chat history sidebar"
+                      aria-pressed={threadSidebarOpen}
+                      onClick={() => { closeChatOptions(); setThreadSidebarOpen(value => !value) }}
+                      style={MENU_ITEM}
+                    >
+                      <PanelLeft size={14} /> {threadSidebarOpen ? 'Hide saved chats' : 'Show saved chats'}
+                    </button>
                     {agentMode && ['assistant', 'reasoning_agent', 'research_agent', 'coding_agent'].includes(agentId) && (
                       <button
                         type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={recursiveMode}
+                        aria-pressed={recursiveMode}
                         onClick={() => setRecursiveMode(value => !value)}
                         style={MENU_ITEM}
                       >
@@ -1512,8 +1526,7 @@ export default function ChatPage({ setPage }) {
                     )}
                     <button
                       type="button"
-                      role="menuitem"
-                      onClick={() => { setMoreMenuOpen(false); setRightRailOpen((prev) => !prev) }}
+                      onClick={() => { closeChatOptions(); setRightRailOpen((prev) => !prev) }}
                       style={MENU_ITEM}
                     >
                       <PanelRight size={14} />
@@ -1525,8 +1538,7 @@ export default function ChatPage({ setPage }) {
                     {history.length > 0 && (
                       <button
                         type="button"
-                        role="menuitem"
-                        onClick={() => { setMoreMenuOpen(false); clearLocalView() }}
+                        onClick={() => { closeChatOptions(); clearLocalView() }}
                         title="Delete Chat — permanently clear all messages"
                         style={{ ...MENU_ITEM, color: '#f87171' }}
                       >
@@ -1536,16 +1548,15 @@ export default function ChatPage({ setPage }) {
                   </div>
                 )}
               </div>
-            </div>
-          </div>
+          </WorkspaceHeaderActions>
 
           <div style={{ flex: 1, overflowY: 'auto', padding: isMobile ? '14px 12px' : '18px 20px', display: 'flex', flexDirection: 'column', gap: 16, minHeight: 0 }}>
             {history.length === 0 && (
               <div style={{ margin: '24px auto', maxWidth: 680, textAlign: 'center' }}>
                 <Sparkles size={28} color="var(--photon)" style={{ marginBottom: 10 }} />
-                <p style={{ fontSize: '0.92rem', color: 'var(--txt-pri)', margin: '0 0 8px' }}>New MammothOS conversation</p>
+                <p style={{ fontSize: '0.92rem', color: 'var(--txt-pri)', margin: '0 0 8px' }}>What would you like to work on?</p>
                 <p style={{ fontSize: '0.8rem', color: 'var(--txt-mut)', margin: 0, lineHeight: 1.7 }}>
-                  Use this when you want a normal AI chat feel without lesson guardrails, but still with the ability to hand work to agents.
+                  Ask a question, explore an idea, or get help with a task. You can adjust how I help in Chat options.
                 </p>
               </div>
             )}
@@ -1574,6 +1585,9 @@ export default function ChatPage({ setPage }) {
           </div>
 
           <div style={{ padding: isMobile ? '8px 8px 10px' : '10px 14px 14px' }}>
+            <p aria-label="Conversation mode" style={{ margin: '0 4px 6px', fontSize: '0.7rem', color: 'var(--txt-mut)' }}>
+              {selectedAgent.label} · {agentMode ? 'Tools on' : 'Direct chat'}
+            </p>
             {error && <div style={{ marginBottom: 8, color: '#f87171', fontSize: '0.78rem' }}>{error}</div>}
             <div ref={templatesRef} aria-label="Message composer" style={{ position: 'relative', minWidth: 0 }}>
               {quickActionsOpen && (
