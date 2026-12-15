@@ -1939,6 +1939,36 @@ test('empty or invalid decks never display demo cards or success-shaped fallback
   await expect(page.getByText('The backend returned an invalid flashcard deck.')).toBeVisible()
 })
 
+for (const width of [390, 1280]) {
+  test(`flashcard refresh failure clears stale progress, announces the error, and can retry at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    let unavailable = false
+    const errors = await mount(page, 'pages/FlashcardsPage', {
+      '/api/flashcards': () => unavailable
+        ? { status: 503, body: JSON.stringify({ error: 'Flashcards are unavailable.' }) }
+        : { cards: [{ q: 'What does protein do?', a: 'Supports tissue repair.' }] },
+    })
+    await expect(page.getByText('What does protein do?', { exact: true })).toBeVisible()
+    await page.getByText('What does protein do?', { exact: true }).click()
+    await page.getByRole('button', { name: 'Got it' }).click()
+    await expect(page.getByRole('heading', { name: 'Deck complete' })).toBeVisible()
+    await expect(page.getByText('1/1', { exact: true })).toBeVisible()
+
+    unavailable = true
+    await page.getByRole('button', { name: 'Refresh deck' }).click()
+    await expect(page.getByRole('alert')).toContainText('Flashcards are unavailable.')
+    await expect(page.getByText('What does protein do?', { exact: true })).toHaveCount(0)
+    await expect(page.getByText('0/0', { exact: true })).toBeVisible()
+
+    unavailable = false
+    await page.getByRole('button', { name: 'Refresh deck' }).click()
+    await expect(page.getByText('What does protein do?', { exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Deck complete' })).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    expect(errors).toEqual([])
+  })
+}
+
 test('lesson notes uses scoped resources and excludes operational plan entries', async ({ page }) => {
   await mount(page, 'pages/LessonNotesPage', { '/api/atlas/lesson-notes': { lessons: [
     { lesson_id: 'plan-4f70ef91', lesson: { title: 'Bed Rock BBQ' }, summary: '{"steps": ["task"]}' },

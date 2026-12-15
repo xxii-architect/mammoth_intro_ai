@@ -54,7 +54,11 @@ function FlashcardDeck() {
         reset()
       })
       .catch(err => {
-        if (alive) setLoadError(err instanceof Error ? err.message : 'Could not load flashcards from the backend.')
+        if (alive) {
+          setCards([])
+          reset()
+          setLoadError(err instanceof Error ? err.message : 'Could not load flashcards from the backend.')
+        }
       })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
@@ -131,7 +135,7 @@ function FlashcardDeck() {
       </div>
 
       {loadError ? (
-        <div style={{ marginBottom: 16, padding: 12, borderRadius: 12, border: '1px solid rgba(239,68,68,0.22)', background: 'rgba(127,29,29,0.18)', color: '#fecaca', fontSize: '0.78rem' }}>{loadError}</div>
+        <div role="alert" style={{ marginBottom: 16, padding: 12, borderRadius: 12, border: '1px solid rgba(239,68,68,0.22)', background: 'rgba(127,29,29,0.18)', color: '#fecaca', fontSize: '0.78rem' }}>{loadError}</div>
       ) : null}
 
       {loading || loadError || !total ? (
