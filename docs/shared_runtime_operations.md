@@ -814,11 +814,10 @@ current positive revision. Switching away/back, metadata changes, resets and
 either erasure invalidate older guards even with a refreshed revision. Pending
 adaptation deletion blocks guard issuance and both model mutations.
 
-**A context guard is not human approval or permission.** No approval queue or
-approval-execution endpoint is added. The future API bridge must authorize the
-request, bind the reviewed operation/payload to this guard, and preserve the
-existing approval/audit workflow. These primitives do not provide idempotent
-retry or automatically authorize replay after an uncertain response.
+**A context guard is not human approval or permission.** The domain mutations
+below do not authorize a request or automatically permit replay after an
+uncertain response. The experimental approval ledger in the next section binds
+an operation/payload to this guard, but remains unselected by public routes.
 
 Onboarding reuses the local model's pure normalization/validation helper.
 The existing local API and PostgreSQL reset share the same pure progress reset:
@@ -853,8 +852,72 @@ Cancellation is cooperative; providers may finish an in-flight call. These are
 scoped database receipts, not proof of erasure from files, external sources,
 provider records or backups. The shared exclusion policies keep the existing
 local API's lists unchanged. No routes, selectors, schema or deployment change.
-Remaining gates are approval/runtime integration, reviewed migration, backup/
+Remaining gates are runtime integration, reviewed migration, backup/
 restore/rollback and hosted acceptance; shared learner mode remains disabled.
+
+### Experimental learner approval execution and API bridge (unselected)
+
+`create_learner_approval`, `read_learner_approvals`, `approve_learner_approval`
+and `delete_learner_approval` store owner-scoped requests, completion receipts
+and bounded audit entries in the existing learner bundle. Only
+`atlas_onboard_update`, `atlas_learner_reset` and `atlas_session_reset` are
+accepted. There is no generic agent, filesystem, git or host-operation dispatch.
+The facade is a trusted-server primitive, not an authorization service: callers
+must authorize creation/approval and supply the authenticated owner's scope.
+
+Creation requires a current revision and two exact, canonically typed context
+guards (the supplied guard and the one stored in the request). Requests bind
+the operation, target, payload, account, owner and context; subsequent actions
+accept only the saved ID, never a replacement operation or payload. Onboarding
+payloads contain exactly an onboarding object; reset payloads are empty.
+Request/read results are detached copies. Saved null/corrupt approval, audit,
+model or relevant draft data fails explicitly rather than initializing empty
+state or reporting success.
+
+Approval holds the owner row lock through the canonical onboarding/reset
+mutation, cache/draft changes, coordinated cancellation, receipt, audit and
+revision commit. It reuses the same in-transaction mutation helpers as direct
+guarded writes; it does not nest transactions or execute local helpers.
+Concurrent approvals return the same retained receipt without repeating the
+effect or audit; approval versus discard has one winner. A database failure
+rolls back the effect, receipt, audit and cancellation together. A completed
+receipt may be reread after context changes, but never reapplies its action.
+Pending requests become unusable after an account roundtrip, metadata edit,
+reset or either scoped erasure. Stale pending requests may still be discarded.
+
+There are at most 400 requests/receipts per owner and 400 audit events.
+Admission evicts the oldest terminal entry when full, never a pending request;
+400 pending requests block new admission until one is resolved. Deduplication
+is limited to retained IDs: there is no global exactly-once guarantee,
+automatic recreation/retry of missing requests, or receipt for provider work.
+Missing, stale, duplicate or already-discarded IDs raise `StateConflict`;
+corrupt storage raises `StateUnavailable`.
+
+The private `_create_shared_learner_approval`, `_read_shared_learner_approvals`,
+`_approve_shared_learner_record` and `_delete_shared_learner_record` API bridges
+derive the owner from authenticated request context, never payload user IDs.
+Creation builds the preview server-side, including the account and full
+requested onboarding object. Read/approve/discard retain the existing admin
+check; this slice does not relax it to membership or ordinary sign-in.
+The bridges map invalid requests to HTTP 400, conflicts to 409 and unavailable
+storage to 503 without local state, task, activity or execution fallback.
+Their durable audit is the scoped bundle audit, not a local operator-task mirror.
+
+**No public route selects these bridges, and environment variables do not
+activate them.** Synthetic tests explicitly bind read/approve/discard helpers
+to the existing routes to exercise their authorization and owner boundary;
+creation is tested through the private bridge under authenticated context.
+The default local approval flow and `approval_mode`/`preview_only` behavior
+remain unchanged. A future complete learner-runtime selector must coordinate
+every writer and safely wire creation, status, controls, sessions and privacy
+routes before selecting shared approvals; this is not a partial runtime mode.
+
+Approval history includes reviewed onboarding payloads and is retained audit
+history, not private-model storage. Both PostgreSQL deletion previews explicitly
+exclude `learner_approval_history`; erasure invalidates pending requests but
+does not delete their history. This does not claim complete personal-data
+erasure, external backup removal, hosted acceptance or replica readiness.
+No schema, production configuration or deployment change is included.
 
 ## Replica boundary and verification
 

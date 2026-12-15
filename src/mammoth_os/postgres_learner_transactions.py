@@ -1,4 +1,4 @@
-"""Unwired revision-bound learner drafts, accounts and learning-result writes."""
+"""Unwired revision-bound learner drafts, accounts, results and approvals."""
 
 import hashlib
 import hmac
@@ -30,6 +30,12 @@ _LEARNING_SESSION_FIELDS = frozenset(ERASABLE_LEARNING_FIELDS) - {"learner_profi
 }
 _PROFILE_FIELDS = ("display_name", "email", "organization")
 _CONFIRMATIONS = {"adaptation": "DELETE PRIVATE ADAPTATION", "learning": "DELETE SAVED LEARNING"}
+_LEARNER_APPROVAL_TARGETS = {
+    "atlas_onboard_update": "atlas/onboarding",
+    "atlas_learner_reset": "atlas/learner",
+    "atlas_session_reset": "atlas/session",
+}
+_LEARNER_APPROVAL_LIMIT = 400
 
 
 def _erasure_records(state):
@@ -506,6 +512,169 @@ class PostgresLearnerTransactions:
             bundle, revision = self._locked_snapshot(connection, account)
             return self._approval_guard(bundle["state"], account), revision
 
+    def _valid_learner_approval(self, record):
+        if not isinstance(record, dict):
+            return False
+        operation, payload = record.get("operation"), record.get("payload")
+        if not isinstance(operation, str) or operation not in _LEARNER_APPROVAL_TARGETS:
+            return False
+        if (not isinstance(payload, dict)
+                or operation == "atlas_onboard_update"
+                and (set(payload) != {"onboarding"} or not isinstance(payload["onboarding"], dict))
+                or operation != "atlas_onboard_update" and payload):
+            return False
+        account, guard = record.get("account_id"), record.get("learner_write_guard")
+        if (not _valid_account_id(account) or not isinstance(guard, dict)
+                or set(guard) != {"contract", "namespace", "owner", "account", "fence"}
+                or guard["contract"] != "mammoth.learner-approval-fence.v1"
+                or guard["namespace"] != self.namespace or guard["owner"] != self.user_id
+                or guard["account"] != account or not isinstance(guard["fence"], dict)
+                or set(guard["fence"]) != {"account_epoch", "account_collections_epoch",
+                                         "learning_erasure_epoch", "adaptation_erasure", "reset_epoch"}):
+            return False
+        if (any(not isinstance(record.get(key), str) or not record[key]
+                for key in ("id", "task_id", "created_at"))
+                or record.get("agent_id") != "tutor_agent"
+                or record.get("requested_by") != self.user_id
+                or record.get("target") != _LEARNER_APPROVAL_TARGETS[operation]
+                or not isinstance(record.get("preview"), dict)
+                or not isinstance(record.get("trace_id"), str)):
+            return False
+        status = record.get("status")
+        approved = {"approved_by", "approved_at", "completed_at", "last_result"}
+        deleted = {"deleted_by", "deleted_at", "delete_reason"}
+        present = set(record) & (approved | deleted)
+        if status == "pending":
+            return not present
+        if status == "approved":
+            result = record.get("last_result")
+            return (present == approved and record["approved_by"] == self.user_id
+                    and all(isinstance(record[key], str) and record[key] for key in ("approved_at", "completed_at"))
+                    and isinstance(result, dict) and result.get("status") == "ok"
+                    and isinstance(result.get("message"), str) and bool(result["message"]))
+        if status == "deleted":
+            return (present == deleted and record["deleted_by"] == self.user_id
+                    and all(isinstance(record[key], str) and record[key] for key in ("deleted_at", "delete_reason")))
+        return False
+
+    def _approval_collections(self, state):
+        approvals = state.setdefault("learner_approvals", [])
+        audit = state.setdefault("learner_approval_audit", [])
+        if (not isinstance(approvals, list) or len(approvals) > _LEARNER_APPROVAL_LIMIT
+                or any(not self._valid_learner_approval(item) for item in approvals)
+                or len({item["id"] for item in approvals}) != len(approvals)):
+            raise StateUnavailable("Saved learner approvals are invalid; no approval action was confirmed.")
+        if (not isinstance(audit, list) or len(audit) > _LEARNER_APPROVAL_LIMIT
+                or any(not isinstance(item, dict)
+                       or any(not isinstance(item.get(key), str) or not item[key]
+                              for key in ("approval_id", "operation", "account_id", "action", "actor", "created_at"))
+                       or item["operation"] not in _LEARNER_APPROVAL_TARGETS
+                       or not _valid_account_id(item["account_id"]) or item["actor"] != self.user_id
+                       or item["action"] not in ("requested", "approved", "deleted") for item in audit)):
+            raise StateUnavailable("Saved learner approval audit is invalid; no approval action was confirmed.")
+        return approvals, audit
+
+    def _append_approval_audit(self, state, record, action):
+        state["learner_approval_audit"] = [*state["learner_approval_audit"], {
+            "approval_id": record["id"], "operation": record["operation"],
+            "account_id": record["account_id"], "action": action,
+            "actor": self.user_id, "created_at": learner_model._now_iso(),
+        }][-_LEARNER_APPROVAL_LIMIT:]
+
+    def create_learner_approval(self, *, revision, account, approval_guard, record):
+        if (not isinstance(record, dict)
+                or set(record) != {"id", "task_id", "agent_id", "operation", "target", "payload",
+                                   "preview", "requested_by", "trace_id", "created_at", "learner_write_guard"}):
+            raise ValueError("A supported learner approval request is required.")
+        stored = json.loads(_validate_bundle({"state": record, "drafts": {}, "models": {}}))["state"]
+        stored.update(account_id=account, status="pending")
+        if not self._valid_learner_approval(stored):
+            raise ValueError("A supported owner-bound learner approval request is required.")
+        with self._transaction() as connection:
+            bundle = self._locked_bundle(connection, account, revision)
+            state = bundle["state"]
+            self._require_approval_guard(state, account, approval_guard)
+            self._require_approval_guard(state, account, stored["learner_write_guard"])
+            approvals, _ = self._approval_collections(state)
+            if any(item["id"] == stored["id"] for item in approvals):
+                raise StateConflict("Learner approval identifier already exists.")
+            if len(approvals) == _LEARNER_APPROVAL_LIMIT:
+                completed = next((item for item in approvals if item["status"] != "pending"), None)
+                if completed is None:
+                    raise StateConflict("Learner approval queue is full; resolve pending requests first.")
+                approvals.remove(completed)
+            approvals.append(stored)
+            self._append_approval_audit(state, stored, "requested")
+            self._save_domain_bundle(connection, bundle, revision, ("state",))
+            return deepcopy(stored)
+
+    def read_learner_approvals(self):
+        with self._transaction() as connection:
+            bundle, _ = self._locked_owner_snapshot(connection)
+            approvals, _ = self._approval_collections(bundle["state"])
+            return deepcopy(approvals)
+
+    def _approval_for_action(self, state, record_id, actor):
+        if not isinstance(record_id, str) or not record_id or not isinstance(actor, str) or actor != self.user_id:
+            raise ValueError("A learner approval ID and matching authenticated owner are required.")
+        approvals, _ = self._approval_collections(state)
+        record = next((item for item in approvals if item["id"] == record_id), None)
+        if record is None:
+            raise StateConflict("Learner approval not found in this owner scope; reload without replaying work.")
+        return record
+
+    def approve_learner_approval(self, *, record_id, actor):
+        with self._transaction() as connection:
+            bundle, revision = self._locked_owner_snapshot(connection)
+            state = bundle["state"]
+            record = self._approval_for_action(state, record_id, actor)
+            if record["status"] == "approved":
+                return {"status": "ok", "approval": deepcopy(record), "result": deepcopy(record["last_result"])}
+            if record["status"] != "pending":
+                raise StateConflict("Learner approval is no longer pending; no action was replayed.")
+            account = record["account_id"]
+            if _active_account(state) != account:
+                raise StateConflict("The active learner account changed; request a new approval.")
+            self._require_approval_guard(state, account, record["learner_write_guard"])
+            if record["operation"] == "atlas_onboard_update":
+                self._apply_onboarding_to_bundle(bundle, account, record["payload"]["onboarding"])
+                columns, message = ("state", "models"), "Onboarding update approved and applied."
+            else:
+                self._apply_reset_to_bundle(
+                    connection, bundle, account,
+                    session_reset=record["operation"] == "atlas_session_reset", saved_at=learner_model._now_iso())
+                columns, message = ("state", "drafts", "models"), "Learner reset approved and applied."
+            result = {"status": "ok", "message": message}
+            now = learner_model._now_iso()
+            record.update(status="approved", approved_by=self.user_id, approved_at=now,
+                          completed_at=now, last_result=result)
+            self._append_approval_audit(state, record, "approved")
+            self._save_domain_bundle(connection, bundle, revision, columns)
+            return {"status": "ok", "approval": deepcopy(record), "result": deepcopy(result)}
+
+    def delete_learner_approval(self, *, record_id, actor, reason="deleted_by_user"):
+        if not isinstance(reason, str) or not reason:
+            raise ValueError("A learner approval deletion reason is required.")
+        with self._transaction() as connection:
+            bundle, revision = self._locked_owner_snapshot(connection)
+            state = bundle["state"]
+            record = self._approval_for_action(state, record_id, actor)
+            if record["status"] != "pending":
+                raise StateConflict("Only pending learner approvals can be discarded.")
+            record.update(status="deleted", deleted_by=self.user_id,
+                          deleted_at=learner_model._now_iso(), delete_reason=reason)
+            self._append_approval_audit(state, record, "deleted")
+            self._save_domain_bundle(connection, bundle, revision, ("state",))
+            return {"status": "ok", "approval": deepcopy(record)}
+
+    def _apply_onboarding_to_bundle(self, bundle, account, onboarding):
+        self._session_fields(bundle["state"], account)
+        model = learner_model._ensure_model_shape(deepcopy(self._saved_model(bundle, account)), f"workspace:{account}")
+        learner_model._apply_onboarding_profile(model, onboarding)
+        model["last_updated"] = learner_model._now_iso()
+        learner_model.validate_saved_learner_model(model, f"workspace:{account}")
+        self._store_model_caches(bundle, account, model, bundle["state"].get("topic"))
+
     def update_onboarding(self, *, revision, account, approval_guard, onboarding):
         if not isinstance(onboarding, dict) or any(not isinstance(key, str) for key in onboarding):
             raise ValueError("An onboarding profile object is required.")
@@ -513,42 +682,40 @@ class PostgresLearnerTransactions:
         with self._transaction() as connection:
             bundle = self._locked_bundle(connection, account, revision)
             self._require_approval_guard(bundle["state"], account, approval_guard)
-            self._session_fields(bundle["state"], account)
-            model = learner_model._ensure_model_shape(deepcopy(self._saved_model(bundle, account)), f"workspace:{account}")
-            learner_model._apply_onboarding_profile(model, onboarding)
-            model["last_updated"] = learner_model._now_iso()
-            learner_model.validate_saved_learner_model(model, f"workspace:{account}")
-            self._store_model_caches(bundle, account, model, bundle["state"].get("topic"))
+            self._apply_onboarding_to_bundle(bundle, account, onboarding)
             return self._save_domain_bundle(connection, bundle, revision, ("state", "models"))
+
+    def _apply_reset_to_bundle(self, connection, bundle, account, *, session_reset, saved_at):
+        state = bundle["state"]
+        self._session_fields(state, account)
+        previous = self._workspace_snapshot(bundle, account)
+        model = learner_model._ensure_model_shape(deepcopy(self._saved_model(bundle, account)), f"workspace:{account}")
+        learner_model._reset_model_progress(model)
+        model["last_updated"] = learner_model._now_iso()
+        session = state.setdefault("account_sessions", {}).setdefault(account, {})
+        state["workspace_epoch"] = session["workspace_epoch"] = uuid.uuid4().hex
+        state["learning_reset_epoch"] = uuid.uuid4().hex
+        if session_reset:
+            state["status"] = session["status"] = "reset"
+        state.pop("lesson_telemetry", None)
+        session.pop("lesson_telemetry", None)
+        self._store_model_caches(bundle, account, model, None)
+        profile = {"streak": 0, "attempts": 0, "recommended_difficulty": "beginner", "preferred_pacing": "gentle"}
+        state["learner_profile"], session["learner_profile"] = deepcopy(profile), deepcopy(profile)
+        fresh = self._workspace_snapshot({**bundle, "drafts": {}}, account)
+        bundle["drafts"][account] = {
+            "exercise_key": fresh["exercise_key"], "revision": previous["revision"] + 1,
+            "values": fresh["values"], "saved_at": saved_at,
+        }
+        self._cancel_account(connection, account)
 
     def reset_learner(self, *, revision, account, approval_guard, session_reset, saved_at):
         if type(session_reset) is not bool or not isinstance(saved_at, str) or not saved_at:
             raise ValueError("A boolean reset type and saved timestamp are required.")
         with self._transaction() as connection:
             bundle = self._locked_bundle(connection, account, revision)
-            state = bundle["state"]
-            self._require_approval_guard(state, account, approval_guard)
-            self._session_fields(state, account)
-            previous = self._workspace_snapshot(bundle, account)
-            model = learner_model._ensure_model_shape(deepcopy(self._saved_model(bundle, account)), f"workspace:{account}")
-            learner_model._reset_model_progress(model)
-            model["last_updated"] = learner_model._now_iso()
-            session = state.setdefault("account_sessions", {}).setdefault(account, {})
-            state["workspace_epoch"] = session["workspace_epoch"] = uuid.uuid4().hex
-            state["learning_reset_epoch"] = uuid.uuid4().hex
-            if session_reset:
-                state["status"] = session["status"] = "reset"
-            state.pop("lesson_telemetry", None)
-            session.pop("lesson_telemetry", None)
-            self._store_model_caches(bundle, account, model, None)
-            profile = {"streak": 0, "attempts": 0, "recommended_difficulty": "beginner", "preferred_pacing": "gentle"}
-            state["learner_profile"], session["learner_profile"] = deepcopy(profile), deepcopy(profile)
-            fresh = self._workspace_snapshot({**bundle, "drafts": {}}, account)
-            bundle["drafts"][account] = {
-                "exercise_key": fresh["exercise_key"], "revision": previous["revision"] + 1,
-                "values": fresh["values"], "saved_at": saved_at,
-            }
-            self._cancel_account(connection, account)
+            self._require_approval_guard(bundle["state"], account, approval_guard)
+            self._apply_reset_to_bundle(connection, bundle, account, session_reset=session_reset, saved_at=saved_at)
             return self._save_domain_bundle(connection, bundle, revision, ("state", "drafts", "models"))
 
     def _preview_token(self, kind, account, revision, bundle):
@@ -583,7 +750,7 @@ class PostgresLearnerTransactions:
                 "cached_fields": sorted(key for key in LEARNER_CACHE_FIELDS if key in state or key in session),
                 "erases": ["private_model_onboarding_mastery_confidence_errors_outcomes_and_memory_graph",
                            "active_account_adaptation_caches"],
-                "excludes": [*LEARNER_ERASURE_EXCLUDES, "unknown_state_and_session_extensions"],
+                "excludes": [*LEARNER_ERASURE_EXCLUDES, "learner_approval_history", "unknown_state_and_session_extensions"],
                 "cancels_tracked_account_requests": True, "provider_work_may_continue": True,
                 "fresh_activity_can_create_new_adaptation": True,
             }
@@ -598,7 +765,7 @@ class PostgresLearnerTransactions:
                 "contract": "mammoth.learning-erasure.v1", "account_id": account, "revision": revision,
                 "preview_token": self._preview_token("learning", account, revision, bundle),
                 "scope": "active_account_saved_lesson_session_and_recovery",
-                "excludes": [*LEARNING_ERASURE_EXCLUDES, "unknown_state_and_session_extensions"],
+                "excludes": [*LEARNING_ERASURE_EXCLUDES, "learner_approval_history", "unknown_state_and_session_extensions"],
             }
 
     def confirm_adaptation_erasure(self, *, revision, account, confirmation, preview_token):

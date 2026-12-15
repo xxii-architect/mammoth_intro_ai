@@ -4714,6 +4714,89 @@ def _check_learner_write_state(state: Dict[str, Any], latest: Dict[str, Any]) ->
         raise HTTPException(status_code=503, detail="Private adaptation deletion is incomplete. Review and retry deletion before starting new adaptation.")
 
 
+def _shared_learner_approval_errors(handler):
+    @wraps(handler)
+    def wrapped(*args, **kwargs):
+        from mammoth_os.shared_state import StateConflict, StateUnavailable
+
+        try:
+            return handler(*args, **kwargs)
+        except StateConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except StateUnavailable as exc:
+            logger.exception("Shared learner approval storage failed")
+            raise HTTPException(status_code=503, detail="Shared learner approvals are unavailable. No local fallback was used; reload before retrying.") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return wrapped
+
+
+def _shared_learner_approval_store(*, require_admin=False):
+    from mammoth_os.postgres_learner_transactions import PostgresLearnerTransactions
+    from mammoth_os.shared_state import StateUnavailable
+
+    if not _AUTH_REQUIRED:
+        raise StateUnavailable("Shared learner approvals require authenticated owner scope.")
+    owner = _current_request_user_id("")
+    if owner in {"", "local", "anonymous"}:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    if require_admin:
+        blocked = _require_admin_api()
+        if blocked is not None:
+            raise HTTPException(status_code=blocked.status_code, detail="Administrator access required")
+    return PostgresLearnerTransactions(
+        os.environ.get("MAMMOTH_POSTGRES_DSN"), os.environ.get("MAMMOTH_STATE_NAMESPACE"), owner)
+
+
+@_shared_learner_approval_errors
+def _create_shared_learner_approval(operation, *, onboarding=None):
+    """Unselected bridge; shared learner storage is not enabled."""
+    from mammoth_os.shared_state import StateConflict
+
+    targets = {"atlas_onboard_update": "atlas/onboarding", "atlas_learner_reset": "atlas/learner",
+               "atlas_session_reset": "atlas/session"}
+    if not isinstance(operation, str) or operation not in targets:
+        raise ValueError("A supported learner approval operation is required.")
+    if operation != "atlas_onboard_update" and onboarding is not None:
+        raise ValueError("Reset approvals must not contain onboarding changes.")
+    store = _shared_learner_approval_store()
+    account, revision = store.read_active_account()
+    guard, guard_revision = store.read_approval_guard(account=account)
+    if revision != guard_revision:
+        raise StateConflict("Learner data changed while approval was being prepared; request a new approval.")
+    payload = {"onboarding": onboarding} if operation == "atlas_onboard_update" else {}
+    preview = {**_build_operation_preview(operation, payload), "account_id": account}
+    if operation == "atlas_onboard_update":
+        preview["onboarding"] = onboarding
+    record = {
+        "id": str(uuid.uuid4()), "task_id": f"{operation}-{uuid.uuid4().hex[:8]}",
+        "agent_id": "tutor_agent", "operation": operation, "target": targets[operation],
+        "payload": payload, "preview": preview,
+        "requested_by": store.user_id, "trace_id": "", "created_at": datetime.now(timezone.utc).isoformat(),
+        "learner_write_guard": guard,
+    }
+    approval = store.create_learner_approval(
+        revision=revision, account=account, approval_guard=guard, record=record)
+    return {"status": "ok", "approval": approval, "preview": approval["preview"]}
+
+
+@_shared_learner_approval_errors
+def _read_shared_learner_approvals():
+    return _shared_learner_approval_store(require_admin=True).read_learner_approvals()
+
+
+@_shared_learner_approval_errors
+def _approve_shared_learner_record(record_id):
+    store = _shared_learner_approval_store(require_admin=True)
+    return store.approve_learner_approval(record_id=record_id, actor=store.user_id)
+
+
+@_shared_learner_approval_errors
+def _delete_shared_learner_record(record_id, *, reason="deleted_by_user"):
+    store = _shared_learner_approval_store(require_admin=True)
+    return store.delete_learner_approval(record_id=record_id, actor=store.user_id, reason=reason)
+
+
 def _learner_approval_guard(state: Dict[str, Any]) -> Dict[str, Any]:
     return {"scope": _learner_storage_scope(_atlas_user_id(state)),
             "erasure": deepcopy(_learner_erasure_records(state))}
