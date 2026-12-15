@@ -24,6 +24,7 @@ from .shared_state import StateConflict, StateUnavailable
 _LEARNING_SESSION_FIELDS = frozenset(ERASABLE_LEARNING_FIELDS) - {"learner_profile"} | {
     "lesson_telemetry", "status",
 }
+_PROFILE_FIELDS = ("display_name", "email", "organization")
 
 
 def _operation_fence(state, account):
@@ -44,6 +45,11 @@ def _operation_fence(state, account):
 
 def _valid_account_id(value):
     return isinstance(value, str) and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", value) is not None
+
+
+def _valid_profile(value):
+    return (isinstance(value, dict) and set(value) == set(_PROFILE_FIELDS)
+            and all(isinstance(item, str) for item in value.values()))
 
 
 def _active_account(state):
@@ -102,12 +108,13 @@ class PostgresLearnerTransactions:
             profile = value.get("profile")
             if (not isinstance(profile, dict)
                     or any(key in profile and not isinstance(profile[key], str)
-                           for key in ("display_name", "email", "organization"))
+                           for key in _PROFILE_FIELDS)
                     or not isinstance(value.get("tier"), str)
                     or value["tier"] not in {"explorer", "pro", "enterprise"}
                     or type(value.get("developer_access")) is not bool
                     or any(value.get(key) is not None and not isinstance(value[key], str)
-                           for key in ("profile_updated_at", "tier_updated_at", "developer_access_updated_at"))):
+                           for key in ("created_at", "updated_at", "profile_updated_at",
+                                       "tier_updated_at", "developer_access_updated_at"))):
                 raise StateUnavailable("Saved account profile is invalid; no change was confirmed.")
         return accounts, sessions
 
@@ -118,6 +125,88 @@ class PostgresLearnerTransactions:
             account = _active_account(bundle["state"])
             self._account_collections(bundle["state"], account)
             return account, revision
+
+    def _account_view(self, state):
+        account = _active_account(state)
+        accounts, _ = self._account_collections(state, account)
+        visible = {}
+        for identity, value in accounts.items():
+            visible[identity] = {
+                "profile": {key: value["profile"].get(key, "") for key in _PROFILE_FIELDS},
+                "tier": value["tier"], "developer_access": value["developer_access"],
+                **{key: value.get(key) for key in
+                   ("created_at", "updated_at", "profile_updated_at",
+                    "tier_updated_at", "developer_access_updated_at")},
+            }
+        return {"active_account_id": account, "accounts": visible, "account_sessions": {}}
+
+    def read_account_view(self):
+        """Return allowlisted workspace metadata, never learner sessions or models."""
+        with self._transaction() as connection:
+            bundle, revision = self._locked_owner_snapshot(connection)
+            return self._account_view(bundle["state"]), revision
+
+    def update_account_metadata(self, *, revision, account, changes, action, updated_at):
+        if (not isinstance(changes, dict) or not changes
+                or not set(changes).issubset({"profile", "tier", "developer_access"})
+                or "profile" in changes and not _valid_profile(changes["profile"])
+                or "tier" in changes and (not isinstance(changes["tier"], str)
+                                          or changes["tier"] not in {"explorer", "pro", "enterprise"})
+                or "developer_access" in changes and type(changes["developer_access"]) is not bool
+                or not isinstance(action, str) or not action.strip()
+                or not isinstance(updated_at, str) or not updated_at):
+            raise ValueError("Supported account metadata, an audit action and a timestamp are required.")
+        with self._transaction() as connection:
+            state = self._locked_account_state(connection, account, revision)
+            accounts, _ = self._account_collections(state, account)
+            current = accounts[account]
+            audit = state.setdefault("account_metadata_audit", [])
+            if not isinstance(audit, list) or any(not isinstance(item, dict) for item in audit):
+                raise StateUnavailable("Saved account metadata audit is invalid; no change was confirmed.")
+            for key, value in changes.items():
+                if key == "profile":
+                    value = {**current["profile"], **value}
+                current[key] = deepcopy(value)
+                current[key + "_updated_at"] = updated_at
+                root_key = "account_profile" if key == "profile" else key
+                state[root_key] = deepcopy(value)
+                state[root_key + "_updated_at"] = updated_at
+            current["updated_at"] = state["updated_at"] = updated_at
+            audit.append({"account_id": account, "action": action,
+                          "fields": sorted(changes), "timestamp": updated_at})
+            state["account_metadata_audit"] = audit[-250:]
+            state["account_collections_epoch"] = uuid.uuid4().hex
+            return self._save_account_state_locked(connection, state, revision)
+
+    def create_account(self, *, revision, account, target, profile, created_at, activate=True):
+        if not _valid_account_id(target):
+            raise ValueError("A canonical target account ID is required.")
+        if (type(revision) is not int or revision < 1
+                or not _valid_profile(profile) or not profile["display_name"].strip()
+                or not isinstance(created_at, str) or not created_at or type(activate) is not bool):
+            raise ValueError("A positive revision, complete profile, timestamp and boolean activation are required.")
+        with self._transaction() as connection:
+            bundle, _ = self._locked_snapshot(connection, account, revision)
+            state = bundle["state"]
+            accounts, sessions = self._account_collections(state, account)
+            try:
+                erasures = validate_learner_erasure_records(state)
+            except WorkspaceStorageError as exc:
+                raise StateUnavailable("Saved learner erasure fences are invalid; no account was created.") from exc
+            if any(target in collection for collection in
+                   (accounts, sessions, bundle["drafts"], bundle["models"], erasures)):
+                raise StateConflict("This account identity already exists or retains private data; review before reuse.")
+            accounts[target] = {
+                "profile": deepcopy(profile), "tier": "explorer", "developer_access": False,
+                "created_at": created_at, "updated_at": created_at, "profile_updated_at": created_at,
+            }
+            sessions[target] = {"status": "no_session", "updated_at": created_at}
+            if activate:
+                self._switch_account_state(state, account, target)
+                self._cancel_account(connection, account)
+            state["updated_at"] = created_at
+            state["account_collections_epoch"] = uuid.uuid4().hex
+            return self._save_account_state_locked(connection, state, revision)
 
     def _locked_bundle(self, connection, account, revision):
         if type(revision) is not int or revision < 1:

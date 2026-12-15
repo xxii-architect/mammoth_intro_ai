@@ -683,12 +683,50 @@ remaining account, without resaving the removed session, and advances the
 account request epoch. Removing an inactive account leaves the current session
 and request epoch unchanged. **This is account removal, not private-data
 erasure**: drafts, models, existing erasure fences and external stores remain
-intact. There is no account-creation/reuse method or erasure receipt.
+intact. Removal is not authorization to reuse an identity or an erasure receipt.
 
 These methods remain experimental and unwired. Existing API session/cache
 field lists are shared without changing the live lists or routing behavior.
 Workspace profile/tier flags are not tenant membership or permission to access
 the host. No epoch advancement is added to the live account routes.
+
+### Experimental account creation and metadata (unwired)
+
+`read_account_view` returns an allowlisted metadata snapshot and owner revision:
+active account, profile display name/email/organization, workspace tier/developer
+flags and timestamps. Its session object is empty; saved sessions, drafts,
+models, audit history and unknown metadata extensions are never returned.
+Corrupt account collections or known metadata fields fail explicitly.
+
+`create_account` and `update_account_metadata` require the exact owner/namespace,
+positive revision and active account under the existing bundle row lock. Both
+return the new revision and write only state/revision, never drafts or models.
+Creation requires a complete string profile and canonical, genuinely new ID.
+It refuses IDs already present in accounts, sessions, drafts, models or saved
+adaptation-erasure records, including null private records. The trusted caller
+must review external sources and historical ownership when selecting an ID;
+this primitive neither inventories external stores nor restores deleted users.
+
+New accounts always start as Explorer with developer access disabled. Optional
+activation uses the existing switch behavior, clears root learner caches and
+atomically requests cancellation for the departing account. Inactive creation
+preserves the current session and request epoch. Both creation modes advance
+the account-collection epoch, fencing older learning results.
+
+Metadata changes accept only a complete profile, supported workspace tier
+and/or actual boolean developer flag. Profile extensions survive updates;
+unknown account/state fields and all sessions remain intact. Root and active
+account projections, field timestamps, a bounded 250-entry metadata audit and
+the collection epoch commit together. Audit entries contain changed field
+names, not profile values; action labels and timestamps are backend-supplied.
+The account request epoch does not change, but prior collection-bound
+operations are stale even if a caller obtains the new revision.
+
+These are trusted backend primitives, not authorization or approval APIs.
+Callers still enforce tenant membership, privileged-change checks and required
+approvals; workspace flags never grant host access. No routes, backend
+selectors, runtime activation or deployment change. Approval-bound
+onboarding/reset/erasure and reviewed migration/recovery remain separate gates.
 
 ### Experimental coordinated learning operations (unwired)
 
@@ -767,7 +805,7 @@ These are trusted backend primitives, not idempotent retry APIs. They do not
 finish the operation automatically or authorize replay after an uncertain
 response. No API/SDK route or learner-backend selector uses these methods yet.
 
-Remaining source gates include account creation/metadata, approval binding,
+Remaining source gates include approval binding,
 full erasure/reset transactions, runtime route integration and reviewed
 fence/control backup and rollback. Hosted acceptance remains separate.
 No runtime backend selector, production schema or deployment is changed.
