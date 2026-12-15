@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Bell, BellDot, CheckCheck, X, ExternalLink } from 'lucide-react'
 import { api } from '../api/client'
 import { useAuth } from '../lib/authContext'
+import useDismissable from '../lib/useDismissable'
+import './workspace-chrome.css'
 
 const TYPE_COLORS = {
   system: 'var(--photon)',
@@ -48,6 +50,8 @@ function NotificationInbox() {
   const [updating, setUpdating] = useState(false)
   const [needsReload, setNeedsReload] = useState(false)
   const ref = useRef(null)
+  const triggerRef = useRef(null)
+  const inboxRef = useRef(null)
   const alive = useRef(false)
   const generation = useRef(0)
   const pendingUpdate = useRef(false)
@@ -127,14 +131,10 @@ function NotificationInbox() {
     return () => { generation.current++ }
   }, [open, loadNotifications])
 
-  // Close on outside click
+  useDismissable(open, ref, setOpen, triggerRef)
+
   useEffect(() => {
-    if (!open) return
-    const handler = (e) => {
-      if (ref.current && !ref.current.contains(e.target)) setOpen(false)
-    }
-    document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
+    if (open) inboxRef.current?.focus()
   }, [open])
 
   const updateNotification = async (path, method) => {
@@ -167,6 +167,7 @@ function NotificationInbox() {
   return (
     <div ref={ref} style={{ position: 'relative' }}>
       <button
+        ref={triggerRef}
         onClick={() => setOpen((v) => !v)}
         title={countError ? 'Notifications: unread count unavailable' : 'Notifications'}
         aria-label="Notifications"
@@ -212,14 +213,12 @@ function NotificationInbox() {
 
       {open && (
         <div
+          ref={inboxRef}
+          tabIndex={-1}
+          className="workspace-header-popover notification-inbox"
           role="region"
           aria-label="Notification inbox"
           style={{
-            position: 'absolute',
-            top: 'calc(100% + 8px)',
-            right: 0,
-            width: 360,
-            maxWidth: 'calc(100vw - 24px)',
             background: 'var(--card)',
             border: '1px solid var(--border)',
             borderRadius: 12,
@@ -230,10 +229,13 @@ function NotificationInbox() {
         >
           {/* Header */}
           <div
+            className="notification-inbox-header"
             style={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 8,
               padding: '12px 14px 10px',
               borderBottom: '1px solid var(--border)',
             }}
@@ -267,7 +269,7 @@ function NotificationInbox() {
           </div>
 
           {/* List */}
-          <div style={{ maxHeight: 380, overflowY: 'auto' }}>
+          <div style={{ minHeight: 0, overflowY: 'auto' }}>
             {(error || countError) && (
               <p role="alert" style={{ padding: '0 14px', color: 'var(--txt-sec)', fontSize: '0.78rem' }}>
                 {error || 'Unread count unavailable. Reload notifications to check.'}

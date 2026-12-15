@@ -1,6 +1,7 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { MessageSquare, MoreHorizontal, Trash2, Pencil, Check, X } from 'lucide-react'
 import { api } from '../api/client'
+import useDismissable from '../lib/useDismissable'
 import './workspace-chrome.css'
 
 function formatRelativeTime(iso) {
@@ -28,6 +29,10 @@ const ChatThreadSidebar = forwardRef(function ChatThreadSidebar({ activeThreadId
   const generation = useRef(0)
   const loadSequence = useRef(0)
   const returnFocus = useRef(null)
+  const actionRowRef = useRef(null)
+  const actionTriggerRef = useRef(null)
+  const closeActions = useCallback(() => setActionsId(null), [])
+  useDismissable(Boolean(actionsId) && !editingId && !pending, actionRowRef, closeActions, actionTriggerRef)
 
   const focusActions = threadId => {
     listRef.current?.querySelector(`[data-thread-id="${CSS.escape(threadId)}"] .chat-thread-more`)?.focus()
@@ -141,10 +146,21 @@ const ChatThreadSidebar = forwardRef(function ChatThreadSidebar({ activeThreadId
         const title = thread.title || 'Conversation'
         const active = thread.id === activeThreadId
         return (
-          <div key={thread.id} data-thread-id={thread.id} data-active={active} className="chat-thread-row">
+          <div key={thread.id} ref={actionsId === thread.id ? actionRowRef : undefined}
+            data-thread-id={thread.id} data-active={active} className="chat-thread-row"
+            onKeyDown={event => {
+              if (event.key !== 'Escape' || pending) return
+              if (editingId === thread.id || actionsId === thread.id) {
+                event.preventDefault()
+                event.stopPropagation()
+                if (editingId === thread.id) cancelEdit(thread.id)
+                else { closeActions(); focusActions(thread.id) }
+              }
+            }}>
             <div className="chat-thread-line">
               <button type="button" className="chat-thread-select" disabled={disabled || pending}
                 aria-label={`Open chat: ${title}`} aria-current={active ? 'true' : undefined}
+                title={title}
                 onClick={() => onSelectThread(thread.id)}>
                 <MessageSquare size={14} style={{ flexShrink: 0 }} />
                 <span style={{ minWidth: 0 }}>
@@ -152,7 +168,7 @@ const ChatThreadSidebar = forwardRef(function ChatThreadSidebar({ activeThreadId
                   <span className="chat-thread-time">{[formatRelativeTime(thread.updated_at), thread.message_count > 0 ? `${thread.message_count} message${thread.message_count === 1 ? '' : 's'}` : ''].filter(Boolean).join(' | ')}</span>
                 </span>
               </button>
-              <button type="button" className="chat-thread-action chat-thread-more" title="Chat options" aria-label={`Options for chat: ${title}`}
+              <button ref={actionsId === thread.id ? actionTriggerRef : undefined} type="button" className="chat-thread-action chat-thread-more" title="Chat options" aria-label={`Options for chat: ${title}`}
                 disabled={disabled || pending} aria-expanded={actionsId === thread.id}
                 onClick={() => { setActionsId(actionsId === thread.id ? null : thread.id); setMutationError(''); setEditingId(null) }}>
                 <MoreHorizontal size={16} />
@@ -164,15 +180,12 @@ const ChatThreadSidebar = forwardRef(function ChatThreadSidebar({ activeThreadId
                   onChange={event => setEditTitle(event.target.value)}
                   onKeyDown={event => {
                     if (event.key === 'Enter' && !pending && !disabled) mutateThread(thread, false)
-                    if (event.key === 'Escape') { event.stopPropagation(); cancelEdit(thread.id) }
                   }} />
                 <button type="button" className="chat-thread-action" aria-label="Save chat name" disabled={pending || disabled} onClick={() => mutateThread(thread, false)}><Check size={16} /></button>
                 <button type="button" className="chat-thread-action" aria-label="Cancel rename" disabled={pending} onClick={() => cancelEdit(thread.id)}><X size={16} /></button>
               </div>
             ) : actionsId === thread.id && (
-              <div className="chat-thread-actions" onKeyDown={event => {
-                if (event.key === 'Escape') { event.stopPropagation(); setActionsId(null); focusActions(thread.id) }
-              }}>
+              <div className="chat-thread-actions">
                 <button type="button" className="chat-thread-action" aria-label={`Rename chat: ${title}`} disabled={disabled || pending}
                   onClick={() => { setEditingId(thread.id); setEditTitle(title); setMutationError('') }}><Pencil size={14} /> Rename</button>
                 <button type="button" className="chat-thread-action" aria-label={`Delete chat: ${title}`} disabled={disabled || pending}
