@@ -85,7 +85,8 @@ test('tenant audit keeps explicit scope, bounded limits and errors without retri
 })
 
 test('runtime usage and explicit ceilings use matching wire fields without retries', async () => {
-  const body = { contract: 'mammoth.runtime-usage.v1', daily_token_limit: 0 }
+  const body = { contract: 'mammoth.runtime-usage.v1', daily_token_limit: 0,
+    plan_daily_token_limit: 50000, effective_daily_token_limit: 0 }
   const { impl, calls } = fakeFetch({
     'GET /api/runtime/usage': { body },
     'PUT /api/runtime/usage/policy': { body },

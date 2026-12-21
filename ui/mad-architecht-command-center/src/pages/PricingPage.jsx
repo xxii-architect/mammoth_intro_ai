@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api/client'
+import { useAuth } from '../lib/authContext'
 
 const TIERS = [
   {
@@ -19,6 +20,7 @@ const TIERS = [
       'Learner model and memory graph basics',
       'Local-first session persistence',
       'Core eval and progress surfaces',
+      'Daily admission limit for covered AI calls',
     ],
     cta: 'Start free',
   },
@@ -85,22 +87,36 @@ const TRUST_BADGES = [
 const BILLING_DISABLED_NOTICE = 'Payments and subscriptions are disabled while MammothOS remains under legal review. No checkout, card entry, or live billing is available from this app.'
 
 export default function PricingPage({ setPage }) {
+  const { user } = useAuth()
   const [openFaq, setOpenFaq] = useState(null)
   const [entitlements, setEntitlements] = useState(null)
+  const [runtimeUsage, setRuntimeUsage] = useState(null)
+  const [usageError, setUsageError] = useState('')
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState('')
   const adminControlsEnabled = entitlements?.admin_controls_enabled !== false
+  const visibleUsage = runtimeUsage && runtimeUsage.userId === user?.id ? runtimeUsage.data : null
 
-  const refreshEntitlements = async () => {
+  const refreshEntitlements = async (isActive = () => true) => {
     try {
       const data = await api('/entitlements')
-      setEntitlements(data)
+      if (isActive()) setEntitlements(data)
     } catch (_) {}
   }
 
   useEffect(() => {
-    refreshEntitlements()
-  }, [])
+    let active = true
+    setEntitlements(null)
+    setRuntimeUsage(null)
+    setUsageError('')
+    refreshEntitlements(() => active)
+    api('/runtime/usage').then(data => {
+      if (active) setRuntimeUsage({ userId: user?.id, data })
+    }).catch(() => {
+      if (active) setUsageError('Free-plan usage is currently unavailable.')
+    })
+    return () => { active = false }
+  }, [user?.id])
 
   const changeTier = async (tier) => {
     setSaving(true)
@@ -135,6 +151,12 @@ export default function PricingPage({ setPage }) {
         <p style={{ fontSize: '0.95rem', color: 'var(--txt-sec)', maxWidth: 640, margin: '0 auto', lineHeight: 1.65 }}>
           MammothOS is being packaged in layers: a free learner path, a deeper operator plan, and a future team posture that keeps governance and trust visible.
         </p>
+        <p style={{ color: 'var(--txt-sec)', fontSize: '0.84rem' }}>Free-plan AI usage has a daily admission limit for covered calls. It is not a dollar cap and does not cover every provider charge or internal retry.</p>
+        {visibleUsage?.plan_daily_token_limit != null && <p role="status" style={{ color: 'var(--txt-sec)', fontSize: '0.84rem' }}>
+          Current free-plan limit: {visibleUsage.plan_daily_token_limit} tokens per UTC day for covered calls.
+          {' '}{visibleUsage.remaining_tokens} tokens remain under your effective ceiling.
+        </p>}
+        {usageError && <p role="alert" style={{ color: 'var(--txt-sec)', fontSize: '0.84rem' }}>{usageError}</p>}
       </div>
 
       <div className="glass-card-solid" style={{ padding: '16px 20px', marginBottom: 24, border: '1px solid rgba(248,113,113,0.35)', background: 'rgba(127,29,29,0.18)' }}>

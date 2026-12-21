@@ -236,6 +236,8 @@ export interface RuntimeUsage {
   day_utc: string
   scope: 'authenticated_user_all_accounts'
   daily_token_limit: number | null
+  plan_daily_token_limit?: number | null
+  effective_daily_token_limit?: number | null
   attempts: number
   reported_tokens: number
   unresolved_reserved_tokens: number

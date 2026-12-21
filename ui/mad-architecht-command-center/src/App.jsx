@@ -164,13 +164,6 @@ const FRONTEND_OWNER_EMAILS = new Set([
   ...parseEmailList(import.meta.env.VITE_MAMMOTH_OWNER_EMAILS || ''),
   'truexxiisupply@gmail.com',
 ])
-const FRONTEND_BETA_TESTER_EMAILS = parseEmailList(
-  [
-    import.meta.env.VITE_MAMMOTH_BETA_TESTER_EMAILS,
-    import.meta.env.VITE_MAMMOTH_BETA_EMAILS_LIST,
-  ].filter(Boolean).join(','),
-)
-
 function compactNavSections(items) {
   const cleaned = []
   for (let i = 0; i < items.length; i += 1) {
@@ -803,9 +796,8 @@ export default function App() {
   const userEmail = String(user?.email || '').trim().toLowerCase()
   const fallbackAdminFromEmail = userEmail ? FRONTEND_ADMIN_EMAILS.has(userEmail) : false
   const fallbackOwnerFromEmail = userEmail ? FRONTEND_OWNER_EMAILS.has(userEmail) : false
-  const fallbackBetaTesterFromEmail = userEmail ? FRONTEND_BETA_TESTER_EMAILS.has(userEmail) : false
   const ownerAccess = isAdminHost || fallbackOwnerFromEmail
-  const betaTesterAccess = fallbackBetaTesterFromEmail
+  const betaTesterAccess = entitlements?.beta_tester_access === true
   const canAccessProjectTools = isAdminHost || adminAccess === true
   const visibleNav = compactNavSections(NAV)
 

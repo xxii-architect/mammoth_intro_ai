@@ -59,11 +59,15 @@ export default function RuntimeUsageControls() {
         Reported: {snapshot.reported_tokens} tokens. Unresolved reservations: {snapshot.unresolved_reserved_tokens}.
         {' '}Accounting: {snapshot.accounting_status}. Completion attempts: {snapshot.attempts}.
       </p>}
+      {snapshot?.plan_daily_token_limit != null && <p>
+        Free-plan admission ceiling: {snapshot.plan_daily_token_limit} tokens per UTC day for covered calls.
+        Your personal ceiling can be lower, but cannot raise this plan limit.
+      </p>}
       <p>Calls through the shared completion API and standard OpenAI/Ollama text adapters are covered, including agent runs and indexed reviews.
         Embeddings, custom paths, internal SDK retries and provider invoices are not separately covered. Unknown or interrupted calls retain their full reservation.
         No automatic replay, paid health probes, or cancellation of already-started calls.</p>
       <form onSubmit={save} style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
-        <label>Daily token ceiling (empty = no ceiling)
+        <label>Personal daily token ceiling (empty = no additional ceiling)
           <input aria-label="Daily runtime token ceiling" type="number" min="0" max="100000000" step="1"
             value={limit} onChange={event => setLimit(event.target.value)} disabled={busy || !snapshot} />
         </label>

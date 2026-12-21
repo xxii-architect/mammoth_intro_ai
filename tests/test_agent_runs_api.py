@@ -138,6 +138,7 @@ async def _drain(response):
 @pytest.fixture()
 def isolated(monkeypatch, tmp_path):
     state = {}
+    monkeypatch.setattr(api_server, "MAMMOTH_DIR", tmp_path)
     monkeypatch.setattr(api_server, "_load_atlas_state", lambda: state)
     monkeypatch.setattr(api_server, "_save_atlas_state", lambda payload: None)
     monkeypatch.setattr(api_server, "_active_account_id", lambda payload: "default")

@@ -285,6 +285,25 @@ test('Runtime token ceiling is explicit, preserves zero and surfaces errors with
   expect(errors).toEqual([])
 })
 
+test('Free plan shows its enforced limit and remaining covered usage', async ({ page }) => {
+  const usage = { plan_daily_token_limit: 50000, effective_daily_token_limit: 50000, remaining_tokens: 12345 }
+  const errors = await mount(page, 'pages/PricingPage', {
+    '/api/entitlements': { tier: 'explorer', admin_controls_enabled: false },
+    '/api/runtime/usage': usage,
+  })
+  await expect(page.getByRole('status')).toContainText('50000 tokens per UTC day')
+  await expect(page.getByRole('status')).toContainText('12345 tokens remain')
+  await expect(page.getByText('Payments and subscriptions are disabled', { exact: false })).toBeVisible()
+  await page.route('**/api/runtime/usage', route => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify({ ...usage, remaining_tokens: 30000 }),
+  }))
+  await page.evaluate(() => globalThis.switchWorkspaceAccount('other-user'))
+  await expect(page.getByRole('status')).toContainText('30000 tokens remain')
+  await expect(page.getByRole('status')).not.toContainText('12345')
+  expect(errors).toEqual([])
+})
+
 async function mount(page, component, payloads = {}, { authFailure = false, stalledAuth = false, savedTheme = '', repo = '', runOverride = null, trustProps = {} } = {}) {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))

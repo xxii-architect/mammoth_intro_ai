@@ -26,6 +26,9 @@ Mammoth Paths is separate from the **Mammoth Mind tutor SDK** (formerly ATLAS FA
 - No repository selected means no repository context.
 - The MammothOS platform repository is never available to customers.
 - Notes and the build log need a Pro plan or higher.
+- Starting or continuing Mammoth Mind runs requires Pro, developer, admin or
+  explicitly approved beta access. Existing owned runs can still be read or
+  cancelled after access changes.
 
 ## Runtime usage and ceilings
 
@@ -73,7 +76,10 @@ handler-generated error responses use `Cache-Control: no-store`.
 Python `runtime_usage()` / JavaScript `runtimeUsage()` reads the private
 `mammoth.runtime-usage.v1` ledger. `set_runtime_token_limit(100000)` /
 `setRuntimeTokenLimit(100000)` sets a UTC daily login-wide admission ceiling;
-`0` blocks new covered calls and `None` / `null` removes the ceiling.
+`0` blocks new covered calls and `None` / `null` removes the personal ceiling.
+An Explorer plan ceiling still applies when the personal ceiling is removed.
+`plan_daily_token_limit` and `effective_daily_token_limit` identify the plan
+and combined limits; `remaining_tokens` reflects the effective limit.
 Both methods require your ordinary authenticated backend access.
 
 Reported tokens, unresolved reservations and accounting completeness stay

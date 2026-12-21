@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import subprocess
 import sys
@@ -115,6 +116,38 @@ except RuntimeLimitReached:
     assert snapshot["accounting_status"] == "incomplete"
     with pytest.raises(RuntimeLimitReached):
         RuntimeLedger(path).reserve("scripted", "model", 1)
+
+
+def test_free_plan_limit_cannot_be_raised_by_personal_policy(tmp_path):
+    ledger = RuntimeLedger(tmp_path / "usage.sqlite3", plan_limit=100)
+    ledger.set_limit(None)
+    ledger.reserve("scripted", "model", 60)
+    ledger.set_limit(1000)
+    with pytest.raises(RuntimeLimitReached):
+        ledger.reserve("scripted", "model", 41)
+    snapshot = ledger.snapshot()
+    assert snapshot["daily_token_limit"] == 1000
+    assert snapshot["plan_daily_token_limit"] == snapshot["effective_daily_token_limit"] == 100
+    assert snapshot["remaining_tokens"] == 40
+    ledger.set_limit(70)
+    assert ledger.snapshot()["remaining_tokens"] == 10
+    with pytest.raises(RuntimeLimitReached):
+        ledger.reserve("scripted", "model", 11)
+
+
+def test_free_plan_limit_is_atomic_across_concurrent_requests(tmp_path):
+    path = tmp_path / "usage.sqlite3"
+
+    def reserve(_):
+        try:
+            return RuntimeLedger(path, plan_limit=100).reserve("scripted", "model", 25)
+        except RuntimeLimitReached:
+            return None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        admitted = [item for item in pool.map(reserve, range(12)) if item]
+    assert len(admitted) == 4
+    assert RuntimeLedger(path, plan_limit=100).snapshot()["remaining_tokens"] == 0
 
 
 def test_leaf_attempts_fallback_unknown_usage_and_zero_ceiling(tmp_path):

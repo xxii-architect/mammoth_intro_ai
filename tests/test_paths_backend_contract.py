@@ -80,6 +80,7 @@ def contract_backend(monkeypatch, tmp_path):
             ("BEGIN_SOURCE\n" + "middle source material " * 300 + "\nEND_SOURCE").encode())), "chat"))
     monkeypatch.setattr(api_server, "_document_library", lambda user: libraries[user])
     monkeypatch.setattr(api_server, "_load_atlas_state", lambda: {
+        "tier": "pro" if api_server._current_request_user_id() == "tenant-a" else "explorer",
         "active_account_id": "default", "mammoth_chat_history": [{
             "role": "user", "message": "Mind-only private history",
             "user_id": api_server._current_request_user_id(), "account_id": "default",

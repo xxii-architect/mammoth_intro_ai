@@ -285,6 +285,21 @@ def test_postgres_private_overrun_unknowns_and_definitively_rejected_tenant_admi
     assert ledger.snapshot()["unresolved_reserved_tokens"] == 11
 
 
+def test_postgres_plan_limit_remains_enforced_after_personal_limit_changes(stores):
+    from mammoth_os.postgres_ledger import PostgresRuntimeLedger
+    from mammoth_os.runtime_ledger import RuntimeLimitReached
+
+    store, _ = stores
+    ledger = PostgresRuntimeLedger(store.dsn, store.namespace, "free-user", plan_limit=lambda: 100)
+    ledger.set_limit(None)
+    ledger.reserve("fixture", "model", 60)
+    ledger.set_limit(1000)
+    with pytest.raises(RuntimeLimitReached):
+        ledger.reserve("fixture", "model", 41)
+    assert ledger.snapshot()["remaining_tokens"] == 40
+    assert ledger.snapshot()["plan_daily_token_limit"] == 100
+
+
 def test_missing_postgres_driver_is_explicit_and_never_uses_local_storage(monkeypatch, tmp_path):
     from mammoth_os.postgres_learning_controls import PostgresLearningControls
     from mammoth_os.postgres_ledger import PostgresRuntimeLedger

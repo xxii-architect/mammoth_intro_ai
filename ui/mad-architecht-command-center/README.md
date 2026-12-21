@@ -249,8 +249,11 @@ Current owner-only UI lock:
 - Coworker admins can still test learner/product surfaces without gaining mutation-capable tools.
 
 Optional beta tester visibility lane:
-- `VITE_MAMMOTH_BETA_TESTER_EMAILS` can grant broader safe-page visibility for named tester emails.
-- This is useful for testers who should explore most of the product without owner-only mutation tools.
+- Set backend `MAMMOTH_BETA_TESTER_USER_IDS` to a comma-separated user-ID allowlist.
+  The backend confirms beta access in `/api/entitlements`; frontend-only email lists no longer grant it.
+- Beta access permits the Agent and Mammoth Mind API surfaces without granting host/admin privileges.
+  Other tier-gated backend operations keep their existing checks. Explorer testers retain the free-plan
+  covered-call admission ceiling; beta access is not a paid subscription.
 
 ## Recommended startup
 
