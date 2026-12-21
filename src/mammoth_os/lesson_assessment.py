@@ -7,11 +7,20 @@ from mammoth_os.llm_client import get_llm_client
 from mammoth_os.research_quality import strip_reasoning, trim_to_last_sentence
 
 
+class AssessmentInputTooLong(ValueError):
+    """Assessment cannot use a silently truncated lesson or response."""
+
+
 async def assess_text_response(response: str, lesson: Dict[str, Any], exercise: Dict[str, Any], lesson_id: str) -> Dict[str, Any]:
+    content = str(lesson.get("content") or "")
+    if len(content) > 18000:
+        raise AssessmentInputTooLong("The lesson exceeds the 18,000-character assessment limit; it was not fully assessed.")
+    if len(response) > 12000:
+        raise AssessmentInputTooLong("The response exceeds the 12,000-character assessment limit; it was not fully assessed.")
     context = {
-        "lesson_title": lesson.get("title"), "content": str(lesson.get("content") or "")[:18000],
+        "lesson_title": lesson.get("title"), "content": content,
         "objectives": lesson.get("objectives") or [], "exercise": exercise.get("prompt"),
-        "rubric": exercise.get("expected_test"), "response": response[:12000],
+        "rubric": exercise.get("expected_test"), "response": response,
     }
     if not context["content"] or not response.strip():
         raise ValueError("Assessment needs teaching content and a learner response.")

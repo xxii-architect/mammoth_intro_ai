@@ -1174,10 +1174,10 @@ export default function LessonsPage({ setPage, embedded = false, sharedState, lo
 
               {/* Result feedback */}
               {result && (
-                <div className="glass-card-solid" style={{ padding: 16, borderLeft: `3px solid ${result.passed ? '#22c55e' : '#ef4444'}`, flexShrink: 0 }}>
+                <div className="glass-card-solid" style={{ padding: 16, borderLeft: `3px solid ${result.mastery_evidence === false ? 'var(--border)' : result.passed ? '#22c55e' : '#ef4444'}`, flexShrink: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                    {result.passed ? <CheckCircle2 size={16} color="#22c55e" /> : null}
-                    <p style={{ fontSize: '0.82rem', fontWeight: 700, color: result.passed ? '#22c55e' : result.error ? '#f87171' : '#ef4444', margin: 0 }}>
+                    {result.passed && result.mastery_evidence !== false ? <CheckCircle2 size={16} color="#22c55e" /> : null}
+                    <p style={{ fontSize: '0.82rem', fontWeight: 700, color: result.mastery_evidence === false ? 'var(--txt-sec)' : result.passed ? '#22c55e' : result.error ? '#f87171' : '#ef4444', margin: 0 }}>
                       {result.mastery_evidence === false ? 'Coverage feedback (not mastery)' : result.passed ? '✓ Passed' : result.error ? 'Error' : '✗ Failed'}
                     </p>
                   </div>

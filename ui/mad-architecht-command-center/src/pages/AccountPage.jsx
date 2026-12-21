@@ -1124,14 +1124,14 @@ export default function AccountPage({ setPage }) {
           <div className="glass-card-solid" style={{ padding: 18, borderLeft: '3px solid #f87171' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
               <AlertTriangle size={15} color="#f87171" />
-              <span style={{ fontWeight: 700, fontSize: '0.82rem', color: '#fecaca' }}>Account deletion scheduled</span>
+              <span style={{ fontWeight: 700, fontSize: '0.82rem', color: '#fecaca' }}>Account deletion request pending</span>
             </div>
             <p style={{ margin: '0 0 6px', fontSize: '0.76rem', color: 'var(--txt-sec)', lineHeight: 1.5 }}>
-              Your account is scheduled for permanent deletion in <strong style={{ color: '#fecaca' }}>{deletionStatus.days_remaining} day{deletionStatus.days_remaining !== 1 ? 's' : ''}</strong>.
-              All your data will be permanently erased. You can cancel this request before the deadline.
+              Your request has been recorded. It does not confirm deletion of your account, stored data, provider copies, or backups.
+              You can cancel a pending request.
             </p>
             <p style={{ margin: '0 0 14px', fontSize: '0.72rem', color: 'var(--txt-mut)' }}>
-              Scheduled: {new Date(deletionStatus.scheduled_delete_at).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}
+              Requested: {new Date(deletionStatus.requested_at).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })}
             </p>
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
               <button
@@ -1157,8 +1157,7 @@ export default function AccountPage({ setPage }) {
               <span style={{ fontWeight: 700, fontSize: '0.82rem', color: 'var(--txt-pri)' }}>Delete account</span>
             </div>
             <p style={{ margin: '0 0 14px', fontSize: '0.76rem', color: 'var(--txt-sec)', lineHeight: 1.55 }}>
-              Permanently delete your account and all associated data. You will have a 30-day grace period to change your mind.
-              After that, your data is gone for good — no recovery is possible.
+              Submit a request to delete your account. Submitting a request does not itself delete your account or confirm erasure of stored data, provider copies, or backups.
             </p>
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
               <button
@@ -1191,8 +1190,7 @@ export default function AccountPage({ setPage }) {
               <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 700, color: 'var(--txt-pri)' }}>Confirm account deletion</h2>
             </div>
             <p style={{ margin: '0 0 16px', fontSize: '0.78rem', color: 'var(--txt-sec)', lineHeight: 1.6 }}>
-              This will schedule your account and all data for permanent deletion in <strong>30 days</strong>.
-              You can cancel at any time within that window. After 30 days, this action cannot be undone.
+              This records a request; it does not itself delete your account or confirm erasure. You can cancel a pending request.
             </p>
             <div style={{ marginBottom: 12 }}>
               <label style={{ fontSize: '0.73rem', color: 'var(--txt-sec)', display: 'block', marginBottom: 4 }}>
@@ -1229,7 +1227,7 @@ export default function AccountPage({ setPage }) {
                 disabled={deletionBusy}
                 style={{ flex: 1, padding: '10px 0', borderRadius: 8, border: 'none', background: '#f87171', color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: '0.8rem', opacity: deletionBusy ? 0.6 : 1 }}
               >
-                {deletionBusy ? 'Processing…' : 'Yes, schedule deletion'}
+                {deletionBusy ? 'Processing…' : 'Yes, request deletion'}
               </button>
               <button
                 onClick={() => setDeletionModal(false)}

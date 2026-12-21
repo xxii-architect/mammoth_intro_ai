@@ -5838,7 +5838,10 @@ def _build_resume_packet(state: Dict[str, Any], lesson_id: Optional[str]) -> Dic
     flashcards = _flashcards_for_lesson(state, lesson_id)
     prior_work_summary = _summarize_prior_work(state, lesson_id)
     passed = bool(submission.get("passed"))
-    status_line = "Latest submission passed." if passed else "Latest submission still needs work."
+    if submission.get("mastery_evidence") is False:
+        status_line = "Latest submission received coverage-only feedback; understanding was not assessed."
+    else:
+        status_line = "Latest submission passed." if passed else "Latest submission still needs work."
     hint = str(submission.get("hint") or submission.get("error") or "").strip()
     summary = (
         f"Welcome back to {lesson.get('title') or lesson.get('lesson_title') or (lesson_id or 'this lesson')}. "
@@ -9115,6 +9118,22 @@ _NOTIFICATION_TYPES = {"system", "billing", "agent", "security", "info", "warnin
 def _load_notifications() -> list:
     return _read_json(NOTIFICATIONS_FILE)
 
+def _public_notification(note: dict) -> dict:
+    if (
+        note.get("title") == "Account deletion scheduled"
+        and note.get("action_url") == "/account"
+        and re.fullmatch(
+            r"Your account is scheduled for permanent deletion in \d+ days\. You can cancel this request any time before then\.",
+            str(note.get("body") or ""),
+        )
+    ):
+        return {
+            **note,
+            "title": "Account deletion requested",
+            "body": "Your request is pending or was previously submitted. This notification does not confirm erasure.",
+        }
+    return note
+
 def _save_notifications(items: list) -> None:
     _write_json(NOTIFICATIONS_FILE, items)
 
@@ -9155,9 +9174,8 @@ def _create_notification(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# GDPR-COMPLIANT ACCOUNT DELETION
-# Soft-delete request → 30-day grace period → hard delete.
-# Users can cancel within the grace period. Data export available before delete.
+# ACCOUNT DELETION REQUESTS
+# Request records do not perform or verify account erasure.
 # ─────────────────────────────────────────────────────────────────────────────
 
 _DELETION_GRACE_DAYS = 30

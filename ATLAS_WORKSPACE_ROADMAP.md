@@ -407,6 +407,25 @@ AUDIO-04 and SDK-01 follow validated AUDIO-03 behavior.
   for beginner through expert study. Structural readiness is not pedagogy
   certification, medical advice, or proof that every requested subtopic is taught.
 
+Preliminary assessment reliability work (not expert review or a teaching-quality
+benchmark): coverage-only feedback no longer records a comprehension pass or
+unlocks the gate; explicit override remains available. A recorded assessed pass
+survives later coverage-only feedback. Old pass telemetry is treated as ambiguous
+when the latest saved submission is coverage-only; historical telemetry without
+the corresponding submission cannot establish the original assessment method.
+Lesson-grounded assessment refuses inputs beyond its existing 18,000-character
+lesson and 12,000-character response bounds instead of silently evaluating a
+prefix. Hosted submissions disclose the limit and fall back to coverage-only
+feedback; the SDK reports the error. These checks do not determine whether an AI
+assessment is correct, verify sources, or replace a subject expert.
+
+Curriculum request propagation: the original request now reaches both outline
+planning and lesson authors along with the parsed subject, preserving requested
+scope such as topics after a colon. The Agent workspace identifies this as
+curriculum creation and explains how to save and open it in ATLAS. This does
+not guarantee that the model covers every requested topic or that a long-running
+request survives a deployed proxy timeout; expert review remains open.
+
 No numerical "9.9/10" quality guarantee is made. These changes improve observable
 contracts and failure honesty; the remaining reviewed evaluations are separate
 deliverables. Regenerate old drafts for content improvements; existing saved

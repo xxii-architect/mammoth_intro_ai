@@ -225,7 +225,10 @@ function AgentMessage({ message, onHandoff, onApplyPatch, applying, onRunDecisio
   } else if (message.status === 'pending') {
     body = (
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--txt-sec)', fontSize: '0.8rem' }}>
-        <Loader size={13} color={GOLD} style={{ animation: 'spin 1s linear infinite' }} /> Working on it…
+        <Loader size={13} color={GOLD} style={{ animation: 'spin 1s linear infinite' }} />
+        {message.agent_id === 'curriculum_agent'
+          ? 'Creating the course and authoring lessons one at a time. This may take a while; failed lessons remain drafts.'
+          : 'Working on it…'}
       </div>
     )
   } else if (message.status === 'error') {

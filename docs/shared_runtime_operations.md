@@ -100,6 +100,11 @@ their payload shape. Their concurrent changes may conflict; telemetry failures
 are explicitly logged and do not replay or fail an already-computed response.
 Deletion requests remain the existing request/cancellation workflow, not proof
 that provider records, backups or every stored copy have been erased.
+The legacy scheduled timestamp and grace-days fields are retained for client
+compatibility; they do not establish that an erasure job exists or that deletion
+will occur on that date. Historical deletion notifications are corrected when
+read without rewriting stored records. Operators must separately review and
+handle pending requests; this workflow does not provide an erasure receipt.
 
 Legacy approvals commit a unique `executing` claim before running an action.
 Only pending approvals execute. A lost worker leaves a retained unknown outcome

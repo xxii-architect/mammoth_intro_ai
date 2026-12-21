@@ -10,6 +10,54 @@ const tenantSnapshot = (overrides = {}) => ({
   ...overrides,
 })
 
+test('Account deletion remains a request, not a promise of erasure', async ({ page }) => {
+  let pending = false
+  const errors = await mount(page, 'pages/AccountPage', {
+    '/api/account/delete-status': () => pending
+      ? { deletion_pending: true, requested_at: '2026-12-20T12:00:00Z' }
+      : { deletion_pending: false },
+    '/api/account/delete-request': () => {
+      pending = true
+      return { status: 'ok', message: 'Account deletion requested. This does not confirm that your account or data has been erased.' }
+    },
+  })
+  await expect(page.getByText('Submitting a request does not itself delete your account', { exact: false })).toBeVisible()
+  await page.getByRole('button', { name: 'Request account deletion' }).click()
+  await expect(page.getByText('This records a request; it does not itself delete your account', { exact: false })).toBeVisible()
+  await page.getByRole('button', { name: 'Yes, request deletion' }).click()
+  await expect(page.getByText('Account deletion request pending')).toBeVisible()
+  await expect(page.getByText('It does not confirm deletion of your account', { exact: false })).toBeVisible()
+  await expect(page.getByText(/permanently erased|scheduled for permanent deletion/i)).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test('Curriculum agent displays and saves its course from the general Agent workspace', async ({ page }) => {
+  const requests = []
+  const course = {
+    curriculum_id: 'course-one', title: 'Python foundations', subject: 'Python',
+    quality: { ready: true, lessons: [] },
+    modules: [{ module_id: 'one', title: 'Foundations', lessons: [{ lesson_id: 'l1', title: 'Loops', content: 'Practice a loop.' }] }],
+  }
+  const errors = await mount(page, 'components/agent-workspace/AgentWorkspace', {
+    '/api/run': request => {
+      requests.push(request.postDataJSON())
+      return { status: 'ok', result: { status: 'ok', output: { curriculum: course } } }
+    },
+    '/api/atlas/curricula': request => ({ curriculum: request.postDataJSON().curriculum }),
+  })
+  await page.getByRole('navigation', { name: 'Agents' }).getByRole('button', { name: /Curriculum/ }).click()
+  await page.getByRole('textbox', { name: 'Message Curriculum' }).fill('Create a curriculum for Python: loops and functions')
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  const preview = page.getByRole('article', { name: 'Curriculum preview' })
+  await expect(preview.getByRole('heading', { name: 'Python foundations' })).toBeVisible()
+  await expect(preview.getByText('Save the curriculum, then open ATLAS', { exact: false })).toBeVisible()
+  await preview.getByRole('button', { name: 'Save to my curricula' }).click()
+  await expect(preview.getByRole('status')).toHaveText('Saved to your curricula.')
+  expect(requests[0].payload.prompt).toBe('Create a curriculum for Python: loops and functions')
+  expect(requests[0].intent).toBe('lesson_curriculum')
+  expect(errors).toEqual([])
+})
+
 test('Tenant ceilings use exact microUSD, backend membership and explicit errors', async ({ page }) => {
   const requests = []
   let fail = false

@@ -66,6 +66,7 @@ export default function CurriculumArtifactPanel({ curriculum, onStart, onSaved, 
         <button type="button" onClick={download}>Download curriculum JSON</button>
       </div>
       {onStart && <p>Review and save before starting. Start begins at the first lesson and replaces your active lesson; your learning history is retained. Use Lesson &amp; practice to continue your current course.</p>}
+      {!onStart && <p>Save the curriculum, then open ATLAS and choose Curricula to review and start it.</p>}
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert">{error}</p>}
     </article>

@@ -514,3 +514,34 @@ def test_coverage_only_feedback_never_increases_mastery(tmp_path):
         model = update_learner_model("learner", lesson={"title": "Python"}, result=result, topic="Python", storage_path=str(tmp_path))
     assert model["mastery"]["python"] == 0.5
     assert build_learner_context(model, topic="Python")["recommended_difficulty"] == "beginner"
+
+
+@pytest.mark.parametrize("field,limit", [("content", 18000), ("response", 12000)])
+def test_assessment_rejects_truncated_inputs_before_provider_call(monkeypatch, field, limit):
+    import json
+    import mammoth_os.lesson_assessment as assessment
+
+    calls = []
+
+    class Client:
+        async def generate(self, prompt, **kwargs):
+            calls.append(prompt)
+            return json.dumps({
+                "score": 1,
+                "criteria": [{"id": key, "met": True, "feedback": "Correct."}
+                             for key in ("concepts", "application", "reasoning")],
+                "hint": "Keep practicing.", "safety_concern": False,
+            })
+
+    monkeypatch.setattr(assessment, "get_llm_client", lambda: Client())
+    lesson = {"content": "x" * limit if field == "content" else "Teaching content."}
+    response = "x" * limit if field == "response" else "Learner response."
+    asyncio.run(assessment.assess_text_response(response, lesson, {"prompt": "Explain."}, "l1"))
+    assert len(calls) == 1
+    if field == "content":
+        lesson["content"] += "x"
+    else:
+        response += "x"
+    with pytest.raises(assessment.AssessmentInputTooLong, match="not fully assessed"):
+        asyncio.run(assessment.assess_text_response(response, lesson, {"prompt": "Explain."}, "l1"))
+    assert len(calls) == 1
