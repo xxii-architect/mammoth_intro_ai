@@ -5,6 +5,7 @@ from copy import deepcopy
 import pytest
 
 from mammoth_os.agents.curriculum_agent import CurriculumAgent, LessonAuthoringError
+from mammoth_os.curriculum_library import prepare_curriculum
 
 
 def outline_for(course):
@@ -101,6 +102,65 @@ def test_outline_prompt_includes_original_scope(agent, course, monkeypatch):
     request = "Nutrition: protein, carbohydrates, and food labels"
     asyncio.run(agent._plan_curriculum(course, "Nutrition", {}, request))
     assert request in client.calls[0]
+
+
+def scripted_course(monkeypatch, agent, course, *, omitted_topic=None, failed_lesson=None):
+    client = install(monkeypatch, outline_for(course))
+    monkeypatch.setattr(agent, "_load_from_mammoth_supabase", lambda *args: None)
+    monkeypatch.setattr(agent, "_build_template_curriculum", lambda *args: deepcopy(course))
+    monkeypatch.setattr(agent, "_inject_chunks_into_lessons", lambda curriculum: curriculum)
+    author_calls = []
+
+    async def author(lesson, **kwargs):
+        author_calls.append((lesson["lesson_id"], kwargs["course_request"]))
+        if lesson["lesson_id"] == failed_lesson:
+            raise RuntimeError("private provider failure")
+        topic = lesson["subtopic"]
+        if omitted_topic and omitted_topic in topic.lower():
+            topic = "general dietary choices"
+        content = (f"Nutrition instruction about {topic} explains a concept with careful examples and practical context. " * 22).strip()
+        return {**lesson, "source": "llm_generated", "status": "ready", "summary": f"Nutrition: {topic}.",
+                "content": content,
+                "teaching_points": ["Define the concept before applying it.", "Compare the available information carefully.",
+                                    "Explain the limits of the chosen approach."],
+                "examples": ["A worked comparison follows the first option through each step.",
+                             "A second worked comparison explains why the other option differs."]}
+
+    monkeypatch.setattr(agent, "_author_lesson_with_llm", author)
+    request = "Nutrition: protein, carbohydrates, and food labels"
+    result = agent.run({"prompt": request})
+    return result, request, client, author_calls
+
+
+@pytest.mark.parametrize("omitted_topic", [None, "food labels"])
+def test_scripted_course_scope_probe_detects_missing_requested_topic(agent, course, monkeypatch, omitted_topic):
+    result, request, client, author_calls = scripted_course(monkeypatch, agent, course, omitted_topic=omitted_topic)
+    lessons = [lesson for module in result["curriculum"]["modules"] for lesson in module["lessons"]]
+    teaching_text = " ".join(lesson.get("content", "") for lesson in lessons).lower()
+    missing = {topic for topic in ("protein", "carbohydrates", "food labels") if topic not in teaching_text}
+    assert missing == ({omitted_topic} if omitted_topic else set())
+    assert request in client.calls[0]
+    assert len(author_calls) == 9
+    assert all(original == request for _, original in author_calls)
+    # Literal fixture coverage is not semantic coverage or factual verification.
+    assert result["quality"]["ready"] is True
+    assert "requested-topic coverage" in result["quality"]["note"]
+
+
+@pytest.mark.parametrize("failed_lesson", ["nutrition-m1-l1", "nutrition-m3-l3"])
+def test_scripted_partial_course_preserves_successes_and_stays_draft(agent, course, monkeypatch, failed_lesson):
+    result, _, _, author_calls = scripted_course(monkeypatch, agent, course, failed_lesson=failed_lesson)
+    lessons = [lesson for module in result["curriculum"]["modules"] for lesson in module["lessons"]]
+    failed = next(lesson for lesson in lessons if lesson["lesson_id"] == failed_lesson)
+    assert len(author_calls) == 9
+    assert failed["status"] == "failed" and failed["content"] == ""
+    assert all(lesson["content"] for lesson in lessons if lesson["lesson_id"] != failed_lesson)
+    assert result["quality"]["status"] == "draft"
+    assert [item["lesson_id"] for item in result["quality"]["lessons"] if not item["ready"]] == [failed_lesson]
+    assert result["curriculum"]["generation_diagnostics"][0]["lesson_id"] == failed_lesson
+    assert "private provider failure" not in str(result)
+    result["curriculum"]["quality"] = {"ready": True}
+    assert not prepare_curriculum(result["curriculum"])["quality"]["ready"]
 
 
 @pytest.mark.parametrize("defect", ["count", "future", "identity", "duplicate"])

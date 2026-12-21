@@ -74,6 +74,40 @@ evidence must remain explicit. Existing-file coding requests need the original
 source; generated tests remain `not_run` until actually executed. These checks
 do not establish behavioral correctness or authorize patch application.
 
+## OpenAI model retirement planning
+
+As checked on 2026-12-20, OpenAI lists `gpt-4o-mini` and its dated snapshot for
+API shutdown on 2027-01-14, with `gpt-6-luna` as the recommended replacement
+([deprecation notice](https://developers.openai.com/api/docs/deprecations)).
+This affects Mammoth's OpenAI coding preference and OpenAI fallback/default,
+including hard-coded legacy CLI calls; it does not itself retire DeepSeek or
+Ollama. The runtime can fall back on an explicit provider error code
+`model_not_found` as well as certain billing/auth/network errors. This means
+the requested model is unavailable, not necessarily retired, and does not
+guarantee that a provider or useful fallback will be available.
+
+`gpt-6-luna` is the candidate, not an installed or validated migration.
+OpenAI's [model page](https://developers.openai.com/api/docs/models/gpt-6-luna)
+lists standard short-context input/output pricing of $0.10/$0.50 per million
+tokens, versus $0.15/$0.60 for
+[gpt-4o-mini](https://developers.openai.com/api/docs/models/gpt-4o-mini).
+Cached-input, long-context, reasoning usage and total cost per successful task
+differ; these rates do not guarantee lower bills. Availability depends on the
+operator's actual project and service tier.
+
+Before any switch: verify project access and settings; adapt and test request
+parameters and structured decisions; exercise provider fallback, JSON and
+tool workflows, token admission, usage accounting, and legacy entry points;
+then compare representative outputs, latency and actual usage under a
+separately approved paid evaluation. The adapter currently sends
+`temperature` and `max_tokens`, and its strict decision-schema allowlist and
+tokenizer admission list cover older models. OpenAI's
+[migration guidance](https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra#migration-quickstart)
+states that reasoning modes other than `none` do not support `temperature`,
+and Chat Completions function calling for Luna requires
+`reasoning_effort="none"`. Merely setting `OPENAI_MODEL` is not a verified
+migration. No model default or provider routing was changed by this assessment.
+
 Reply ratings are scoped to the signed-in user's stored conversation. The
 backend derives excerpts rather than trusting client-supplied text; aggregates
 and regression cases are admin-only. Ratings do not automatically change

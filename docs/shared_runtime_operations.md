@@ -115,6 +115,51 @@ Learner JSON remains local: its existing erasure/recovery locks and fences stay
 in place, with added stale-write detection and explicit corruption errors.
 It is **not** migrated by selecting the generic shared backend.
 
+## Account-erasure inventory and proposed process
+
+This is a code-based inventory for a future operator-reviewed process, not an
+implemented account-wide erasure service, legal opinion, or proof of a deployed
+configuration. Review the actual enabled backends and every deployment/backup
+before acting. A signed-in user and an ATLAS workspace account are distinct
+scopes; shared tenant data cannot be deleted merely because one member leaves.
+
+| Store / data | Current location or backend | Retention and deletion boundary |
+| --- | --- | --- |
+| Learning sessions, study aids, workspace artifacts and agent history | Per-login local ATLAS state and per-account workspace sidecars (`api_server.py`, `learning_workspace.py`) | Lesson history and study aids are count-bounded (80 and 120); archived outputs are capped at 120 and agent history at 160. These are not age-based erasure. The saved-learning action erases only its stated active-account session/recovery fields. |
+| Saved curricula | Per-login local curriculum library (`curriculum_library.py`) | Maximum 20 courses, 2 MB per course. Saved-learning deletion excludes this separate store; enumerate and verify it independently. |
+| Learner adaptation | Scoped local learner-model files and ATLAS caches (`learner_model.py`) | The separate confirmed private-adaptation action fences and verifies its stated active-account scope. Legacy/unowned models and content previously generated from adaptation remain outside that receipt. |
+| Uploads, extracted sections and indexed reviews | Per-user document library; local SQLite/files or configured PostgreSQL (`documents.py`, `postgres_documents.py`) | Default raw upload quotas are 50 MiB/file, 500 MiB and 200 files per owner. The document delete operation removes the scoped file and associated review; inventory legacy folders and temporary files separately. Quotas are not retention periods. |
+| Chat threads | Per-user local files or configured PostgreSQL (`chat_threads.py`) | Shared chat has a 200-active-thread cap and retains deletion tombstones without automatic expiry. Legacy local names are lossy; ownership must be independently established before deleting or migrating. |
+| Generated documents | Local generated binaries and ownership index, or configured shared generated-artifact backend | Shared quotas are 50 MiB/file, 2 GiB and 2,000 files per owner; legacy unowned documents require review. Check binary and ownership metadata together. |
+| Agent runs, tool events, runtime usage and learning controls | Local run/ledger stores or explicitly configured PostgreSQL backends | Inventory owner-scoped runs, approvals, ledgers and operation records separately. Learning controls retain all unfinished and the latest 100 finished operations; local daily usage older than 31 days is pruned on admission. These limits are not an erasure receipt. |
+| Notes, feedback, activity, notifications, deletion requests and other operational JSON | Local or selected shared JSON backend | Filters, per-record ownership and shared/global records require review. Feedback is count-bounded; activity, notifications and execution events use bounded retention. A deletion request records a pending request, not completion. |
+| Reusable context, memory, snapshots, repository connections and operator records | In-process RAG context, local memory/snapshot stores, tenant repo sources and configured operational backends | Context expiration does not establish removal from every process or other store. Memory, custodial snapshots, repository metadata and mixed-owner operator records need ownership and retention review; do not erase shared records by assumption. |
+| Auth, tenant membership, usage, billing/audit and policy records | Supabase auth and tenant blueprint (`.mammoth/supabase_tenant_auth.sql`), where deployed | Determine actual schema, tenant ownership, legal retention and shared-member effects; blueprint cascades are not evidence that every external or local store was erased. |
+| Browser data, provider copies, logs and backups | Browser storage, model/document providers, server logs, exports and deployment backups | Inventory each configured destination, access and retention separately. Existing scoped receipts explicitly do not confirm provider or backup erasure. |
+
+Proposed acceptance before any account-wide delete endpoint or operator tool:
+
+1. Authenticate the requester and establish authoritative login/tenant/account
+   ownership, inventory all enabled stores and ambiguous legacy records, and
+   identify shared data, legal holds, retention exceptions and subprocessors.
+   Do not infer identity from lossy filenames or delete other members' data.
+2. Produce an expiring, revision-bound scope preview listing every included,
+   excluded, unavailable and uncertain store; require explicit confirmation
+   and operator review of ambiguous ownership. Block rather than silently skip.
+3. Persist an idempotent deletion job and a durable account-level write fence
+   before cancellation/deletion. Stop new writes, handle in-flight provider calls
+   honestly, and apply per-store deletion with durable progress and explicit
+   partial-failure recovery. Avoid deleting auth identity before ownership and
+   shared-tenant handling are resolved.
+4. Independently re-read each in-scope active store and issue a narrowly scoped
+   receipt only after verified absence. Report retained legal records, unknown
+   outcomes, provider copies, backups and restoration controls separately;
+   never claim verified erasure of them without evidence.
+5. Test cross-user/tenant isolation, concurrent writers, deletion races, partial
+   backend failure, repeated execution, process restart, restore from backup,
+   legal holds and stale client requests. Have qualified privacy counsel review
+   applicable rights, response deadlines and retention before public claims.
+
 ## Explicit storage cutover
 
 Defaults remain local. No production migration is automatic.

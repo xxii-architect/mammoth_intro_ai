@@ -2,6 +2,7 @@ import asyncio
 
 import api_server
 import mammoth_os.agent_registry as agent_registry_mod
+import pytest
 from mammoth_os.shared_state import StateUnavailable
 
 
@@ -157,6 +158,38 @@ def test_curriculum_run_archives_complete_course_without_rerunning(monkeypatch):
     assert artifact["artifact_status"] == "draft"
     assert artifact["snapshot"]["curriculum"] == course
     assert artifact["origin"]["trace_id"] == "course-trace"
+
+
+@pytest.mark.parametrize("requested_attempts", [None, 3])
+@pytest.mark.parametrize("failure", ["summary", "status"])
+def test_curriculum_contract_failure_never_reauthors_the_course(monkeypatch, requested_attempts, failure):
+    state, calls = {}, []
+    monkeypatch.setattr(api_server, "_AUTH_REQUIRED", False)
+    monkeypatch.setattr(api_server, "_agent_registry_ok", True)
+    monkeypatch.setattr(api_server, "_load_atlas_state", lambda: state)
+    monkeypatch.setattr(api_server, "_save_atlas_state", lambda payload: None)
+    monkeypatch.setattr(api_server, "_upsert_task", lambda *args, **kwargs: {"id": args[0], "title": args[1]})
+    monkeypatch.setattr(api_server, "_append_activity", lambda *args, **kwargs: None)
+    monkeypatch.setattr(agent_registry_mod, "agent_registry", _DummyRegistry())
+    output = {"status": "error" if failure == "status" else "ok",
+              "summary": "happy to help" if failure == "summary" else "Curriculum authoring failed.",
+              "curriculum": {"title": "First result", "modules": []}, "quality": {"ready": False}}
+
+    def generate(name, payload):
+        calls.append(name)
+        return output
+
+    monkeypatch.setattr(api_server, "registry_run_agent", generate)
+    body = {"intent": "lesson_curriculum", "agent_id": "curriculum_agent",
+            "payload": {"prompt": "Create a nutrition curriculum"}}
+    if requested_attempts is not None:
+        body["execution_policy"] = {"max_attempts": requested_attempts}
+    result = asyncio.run(api_server.run_agent(body))["result"]
+    assert calls == ["curriculum"]
+    assert result["status"] == "error"
+    assert result["execution_loop"]["plan"]["max_attempts"] == 1
+    assert len(result["execution_loop"]["attempts"]) == 1
+    assert state["workspace_artifacts"][0]["snapshot"] == output
 
 
 def test_longform_publication_failure_is_archived_without_broken_download_or_model_replay(monkeypatch):

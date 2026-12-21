@@ -4219,6 +4219,9 @@ def _execution_policy_for_run(body: Dict[str, Any], payload: Dict[str, Any], *, 
     except (TypeError, ValueError):
         max_attempts = 2
     max_attempts = max(1, min(3, max_attempts))
+    if runtime_agent == "curriculum":
+        # A contract failure must not regenerate an entire paid course.
+        max_attempts = 1
     min_summary_length_raw = raw.get("min_summary_length", 16)
     try:
         min_summary_length = max(0, int(min_summary_length_raw or 16))

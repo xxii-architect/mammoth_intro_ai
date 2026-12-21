@@ -685,7 +685,7 @@ def curriculum_readiness(curriculum: Dict[str, Any]) -> Dict[str, Any]:
             results.append({"lesson_id": lesson_id, "ready": not errors, "errors": errors})
     ready = valid and bool(results) and all(item["ready"] for item in results)
     return {"status": "ready" if ready else "draft", "ready": ready, "errors": issues, "lessons": results,
-            "note": "Automated checks are not factual verification or professional certification."}
+            "note": "Automated checks are not factual verification, proof of requested-topic coverage, or professional certification."}
 
 
 __all__ = [

@@ -443,6 +443,56 @@ Readiness is rechecked on save, and drafts remain drafts. An interruption before
 archival, an archive failure, or a result no longer retained cannot be recovered
 by this feature; it does not establish or fix a deployed gateway timeout.
 
+Curriculum retry safety: a deterministic execution-loop regression reproduced
+whole-agent reexecution after a failed summary or status check, including when
+the caller requested three attempts. The curriculum runtime now permits one
+outer attempt, retains the failed result and its recorded verification, and
+leaves other agents' retry policies unchanged. This does not disable the
+existing single lesson correction for schema/teaching-check failures, prevent
+an explicit new course request, or prove that a hosted request was retried.
+Scripted, model-free course fixtures also probe literal requested-topic presence
+and preserve successful lessons when the first or last authoring call fails.
+The fixture probe is not a production coverage gate, semantic assessment, or
+subject-expert factual review. The curriculum preview and readiness note now
+explicitly disclose that requested-topic coverage is not verified.
+
+### Proposed curriculum checkpoint slice (not implemented)
+
+Pause for an architecture decision before implementing this slice. Current
+generation authors synchronously and archives only after the agent returns;
+the existing artifact recovery cannot restore unfinished lessons.
+
+- Persist a private, bounded versioned record scoped to the authenticated user
+  and active account, with a server-issued ID, original request, validated
+  outline/lesson IDs and order, saved completed lessons, per-unit outcome,
+  revision and erasure fence. Never accept ownership from the request payload.
+  Explicitly define retention and deletion before storing new learner content.
+- Treat the outline, each lesson and any allowed correction as separate
+  provider-call units. Atomically claim and persist an in-flight marker before
+  each external call; atomically save a known result and its usage before the
+  next unit. Recheck account, revision, cancellation and deletion fences before
+  committing any late result. Existing bounded correction and readiness rules
+  remain authoritative; generation never increases mastery.
+- A known completed unit is never sent again. An in-flight marker after a
+  disconnect, timeout, cancellation or worker restart means outcome unknown:
+  block automatic replay, show completed work and any known cost/usage, and
+  require an explicit reviewed decision before a separate new paid action.
+  Only treat a failure as pre-dispatch when that fact is actually established.
+  The current shared provider fallback can dispatch to another provider after
+  a timeout; this proposed slice must guard each leaf provider dispatch, not
+  merely the outer curriculum agent loop. The present runtime does not yet
+  guarantee no additional provider call after an uncertain timeout.
+- Use the indexed document-review store's persisted in-flight/blocked pattern
+  as prior art, not as evidence it already supports curricula. Select and test
+  storage/locking that matches the actual deployment; local locks alone do not
+  make multiple independent replicas safe. No background queue, live progress,
+  automatic resume or new API is implied by this design.
+- Acceptance: crash at each boundary, unknown provider outcome, failed
+  correction, concurrent tabs/workers, account switch, cancellation, stale
+  deletion/recreation, storage failure, size/retention limits, and no
+  duplicate paid dispatch. Reopen is model-free; saved drafts remain drafts;
+  SDK and activation contracts remain unchanged.
+
 No numerical "9.9/10" quality guarantee is made. These changes improve observable
 contracts and failure honesty; the remaining reviewed evaluations are separate
 deliverables. Regenerate old drafts for content improvements; existing saved
