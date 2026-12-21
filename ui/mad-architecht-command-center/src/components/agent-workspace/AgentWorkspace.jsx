@@ -47,6 +47,9 @@ function loadThreads(storageKey = THREADS_KEY) {
         if (message?.status === 'pending') {
           message.status = 'error'
           message.text = 'This page no longer has the request. The result is unknown and the request may still be running. Check saved outputs before retrying.'
+          if (message.agent_id === 'curriculum_agent') {
+            message.text += ' In Artifact library, filter by curriculum_agent and open View recorded run if a result was saved.'
+          }
         }
         if (message?.run?.decision_pending) message.run = { ...message.run, decision_pending: '' }
         if (message?.run && message.run.status !== 'awaiting_approval' && !FINISHED_RUN.has(message.run.status)) {

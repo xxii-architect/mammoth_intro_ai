@@ -76,6 +76,7 @@ test('Reloaded agent requests show an unknown outcome without retrying', async (
     },
   })
   await expect(page.getByText('The result is unknown and the request may still be running.', { exact: false })).toBeVisible()
+  await expect(page.getByText('filter by curriculum_agent and open View recorded run', { exact: false })).toBeVisible()
   await expect(page.getByText('Create a curriculum about nutrition.')).toBeVisible()
   await expect(page.getByText('Creating the course and authoring lessons one at a time.', { exact: false })).toHaveCount(0)
   expect(requests).toEqual([])

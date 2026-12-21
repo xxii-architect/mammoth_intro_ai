@@ -5149,8 +5149,9 @@ def _archive_runtime_result(output: Any, *, artifact_id: str, agent_id: str,
 
     try:
         fields = output if isinstance(output, dict) else {}
+        curriculum = fields.get("curriculum") if artifact_type == "curriculum" and isinstance(fields.get("curriculum"), dict) else {}
         record = _normalize_workspace_artifact_record({
-            "id": artifact_id, "title": fields.get("title") or fields.get("objective") or agent_id,
+            "id": artifact_id, "title": fields.get("title") or curriculum.get("title") or fields.get("objective") or agent_id,
             "body": readable_output(output), "format": "md", "snapshot": output,
             "artifact_type": artifact_type or fields.get("artifact_type") or "report",
             "agent_id": agent_id, "status": fields.get("plan_status") or fields.get("status"),

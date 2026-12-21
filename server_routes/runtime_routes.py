@@ -1757,10 +1757,13 @@ async def run_agent(body: Dict[str, Any]):
                     await asyncio.to_thread(_publish_generated_document, _auto_out)
                 _auto_context = payload_dict.get("context") if isinstance(payload_dict.get("context"), dict) else {}
                 _auto_repo = _auto_context.get("repo_context") if isinstance(_auto_context.get("repo_context"), dict) else {}
+                _auto_type = (_auto_out.get("artifact_type") or "") if isinstance(_auto_out, dict) else "report"
+                if runtime_agent == "curriculum" and isinstance(_auto_out, dict) and isinstance(_auto_out.get("curriculum"), dict):
+                    _auto_type = "curriculum"
                 result["artifact_save"] = _archive_runtime_result(
                     _auto_out, artifact_id=uuid.uuid5(uuid.NAMESPACE_URL, trace_id).hex,
                     agent_id=tracked_agent_id, origin={"page": "agent", "trace_id": trace_id, "task_id": task_id},
-                    artifact_type=(_auto_out.get("artifact_type") or "") if isinstance(_auto_out, dict) else "report",
+                    artifact_type=_auto_type,
                     lineage={key: value for key, value in {
                         "repo": _auto_repo.get("requested_root") or _auto_repo.get("source_id"),
                         "source_id": _auto_repo.get("source_id"), "branch": _auto_repo.get("branch"),

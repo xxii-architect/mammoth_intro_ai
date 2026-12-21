@@ -2,13 +2,13 @@ import { useState } from 'react'
 import { api } from '../api/client'
 import LessonContent from './LessonContent'
 
-export default function CurriculumArtifactPanel({ curriculum, onStart, onSaved, alreadySaved = false }) {
+export default function CurriculumArtifactPanel({ curriculum, onStart, onSaved, alreadySaved = false, recorded = false }) {
   const [course, setCourse] = useState(curriculum)
   const [saved, setSaved] = useState(alreadySaved)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const ready = course.quality?.ready === true
+  const ready = course.quality?.ready === true && (!recorded || saved)
   const save = async () => {
     setBusy(true)
     setError('')
@@ -42,7 +42,9 @@ export default function CurriculumArtifactPanel({ curriculum, onStart, onSaved, 
   return (
     <article aria-label="Curriculum preview" style={{ minWidth: 0, overflowWrap: 'anywhere', fontSize: '0.82rem' }}>
       <h2 style={{ margin: '0 0 8px', fontSize: '1rem' }}>{course.title || course.subject}</h2>
-      <p>{ready ? 'Ready for learner review' : 'Draft: teaching content needs review or regeneration'}</p>
+      <p>{recorded && !saved
+        ? 'Recorded readiness is unverified. Save to recheck this curriculum; it may remain a draft.'
+        : ready ? 'Ready for learner review' : 'Draft: teaching content needs review or regeneration'}</p>
       <p style={{ color: 'var(--txt-sec)' }}>Automated checks do not verify factual accuracy or confer professional certification. Duration is an estimate.</p>
       {course.generation_warnings?.length > 0 && <details><summary>Generation warnings ({course.generation_warnings.length})</summary><ul>{course.generation_warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></details>}
       {(course.modules || []).map((module, index) => (

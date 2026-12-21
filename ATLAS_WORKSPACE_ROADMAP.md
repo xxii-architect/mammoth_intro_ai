@@ -435,6 +435,13 @@ After a page reload, an unfinished direct agent request now shows an unknown
 outcome instead of a permanent working indicator. It is not automatically
 retried or marked cancelled; the original request may still be running, and
 this does not provide resumable generation or establish why a request failed.
+When a complete result was archived, its recorded run in the Artifact library
+can now reopen the curriculum preview and explicitly save it to ATLAS without
+another generation call. Previously archived curriculum outputs may appear
+under their original category; filter by `curriculum_agent` to find them.
+Readiness is rechecked on save, and drafts remain drafts. An interruption before
+archival, an archive failure, or a result no longer retained cannot be recovered
+by this feature; it does not establish or fix a deployed gateway timeout.
 
 No numerical "9.9/10" quality guarantee is made. These changes improve observable
 contracts and failure honesty; the remaining reviewed evaluations are separate
