@@ -450,6 +450,7 @@ def record_attempt(
     lesson_id: str,
     result: Optional[Dict[str, Any]],
     *,
+    previous_submission: Optional[Dict[str, Any]] = None,
     now: Optional[datetime] = None,
     max_lessons: int = 80,
 ) -> Dict[str, Any]:
@@ -459,6 +460,13 @@ def record_attempt(
     now = now or _now()
     entry = touch_lesson(telemetry, lesson_id, now=now)
     passed = bool((result or {}).get("passed"))
+    if (
+        entry.get("passed_at")
+        and entry.get("passed_with_evidence") is not True
+        and ((result or {}).get("mastery_evidence") is False
+             or (previous_submission or {}).get("mastery_evidence") is False)
+    ):
+        entry["passed_with_evidence"] = False
     entry["attempts"] = int(entry.get("attempts") or 0) + 1
     entry["last_attempt_at"] = _iso(now)
     if (result or {}).get("mastery_evidence") is False:
@@ -468,7 +476,8 @@ def record_attempt(
         entry["repeat_error_streak"] = 0
         entry["last_error"] = None
         entry["last_progress_at"] = _iso(now)
-        entry["passed_at"] = entry.get("passed_at") or _iso(now)
+        if entry.get("passed_with_evidence") is False or not entry.get("passed_at"):
+            entry["passed_at"] = _iso(now)
         entry["passed_with_evidence"] = True
     else:
         entry["failures"] = int(entry.get("failures") or 0) + 1
@@ -496,7 +505,7 @@ def stall_signal(entry: Optional[Dict[str, Any]], *, now: Optional[datetime] = N
     entry = entry if isinstance(entry, dict) else {}
     now = now or _now()
     reasons: List[str] = []
-    if entry.get("passed_at"):
+    if entry.get("passed_at") and entry.get("passed_with_evidence") is not False:
         return {"contract": TELEMETRY_CONTRACT, "stalled": False, "reasons": [], "suggestion": None, "attempts": int(entry.get("attempts") or 0)}
 
     consecutive = int(entry.get("consecutive_failures") or 0)
@@ -550,8 +559,9 @@ def comprehension_gate(
     telemetry = telemetry_entry or {}
     submission = history_submission or {}
     coverage_only = submission.get("mastery_evidence") is False
+    evidence = telemetry.get("passed_with_evidence")
     telemetry_passed = bool(telemetry.get("passed_at")) and (
-        not coverage_only or telemetry.get("passed_with_evidence") is True
+        evidence is True or (evidence is not False and not coverage_only)
     )
     passed = telemetry_passed or (bool(submission.get("passed")) and not coverage_only)
     attempts = int((telemetry_entry or {}).get("attempts") or 0)

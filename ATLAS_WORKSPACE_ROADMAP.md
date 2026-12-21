@@ -413,11 +413,17 @@ unlocks the gate; explicit override remains available. A recorded assessed pass
 survives later coverage-only feedback. Old pass telemetry is treated as ambiguous
 when the latest saved submission is coverage-only; historical telemetry without
 the corresponding submission cannot establish the original assessment method.
+Once coverage makes a legacy pass ambiguous, later failed attempts do not
+silently restore it; a new assessed pass or explicit override remains available.
 Lesson-grounded assessment refuses inputs beyond its existing 18,000-character
 lesson and 12,000-character response bounds instead of silently evaluating a
 prefix. Hosted submissions disclose the limit and fall back to coverage-only
 feedback; the SDK reports the error. These checks do not determine whether an AI
 assessment is correct, verify sources, or replace a subject expert.
+Coverage-only results are also labeled in lesson recaps, reviews, resume
+summaries and tutor history; they do not count as project completions or supply
+confidence scores. Existing saved summaries are rebuilt for display when their
+latest submission is coverage-only, without changing historical submissions.
 
 Curriculum request propagation: the original request now reaches both outline
 planning and lesson authors along with the parsed subject, preserving requested

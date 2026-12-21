@@ -284,6 +284,29 @@ def test_coverage_history_does_not_trust_ambiguous_legacy_pass_but_keeps_assesse
     )["allowed"]
 
 
+@pytest.mark.parametrize("coverage_is_previous", [False, True])
+def test_ambiguous_legacy_pass_stays_gated_after_coverage_and_failure(coverage_is_previous):
+    coverage = {"passed": True, "mastery_evidence": False}
+    failure = {"passed": False, "mastery_evidence": True}
+    telemetry = {"l1": {"attempts": 1, "passed_at": "2025-01-01T00:00:00+00:00"}}
+    if coverage_is_previous:
+        entry = tutor_delivery.record_attempt(telemetry, "l1", failure, previous_submission=coverage)
+    else:
+        tutor_delivery.record_attempt(telemetry, "l1", coverage)
+        entry = tutor_delivery.record_attempt(telemetry, "l1", failure)
+    gate = tutor_delivery.comprehension_gate(
+        lesson_id="l1", exercise=CODE_EXERCISE, telemetry_entry=entry, history_submission=failure,
+    )
+    assert gate["allowed"] is False
+    assert tutor_delivery.comprehension_gate(
+        lesson_id="l1", exercise=CODE_EXERCISE, telemetry_entry=entry, history_submission=failure, override=True,
+    )["overridden"] is True
+    entry = tutor_delivery.record_attempt(telemetry, "l1", {"passed": True, "mastery_evidence": True})
+    assert tutor_delivery.comprehension_gate(
+        lesson_id="l1", exercise=CODE_EXERCISE, telemetry_entry=entry, history_submission=failure,
+    )["allowed"] is True
+
+
 # --- retrieval hygiene ----------------------------------------------------------
 
 def test_clean_chunks_dedupes_and_labels_sources():

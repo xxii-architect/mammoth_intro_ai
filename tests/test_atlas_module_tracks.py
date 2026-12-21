@@ -462,6 +462,33 @@ def test_oversized_lesson_returns_explained_coverage_without_provider_call(monke
     assert state["lesson_telemetry"]["lesson-1"]["passed_at"] is None
 
 
+def test_atlas_submit_keeps_legacy_coverage_pass_gated_after_failed_assessment(monkeypatch):
+    import mammoth_os.lesson_assessment as assessment
+
+    coverage = {"passed": True, "mastery_evidence": False}
+    lesson = {"lesson_id": "lesson-1", "title": "Python", "content": "Teach Python."}
+    exercise = {"submission_mode": "text", "prompt": "Explain Python."}
+    state = {
+        "topic": "Python", "lesson_id": "lesson-1", "curriculum": {"modules": []},
+        "current_lesson": lesson, "current_exercise": exercise, "last_submission": coverage,
+        "lesson_history": [{"lesson_id": "lesson-1", "lesson": lesson, "exercise": exercise, "last_submission": coverage}],
+        "lesson_telemetry": {"lesson-1": {"attempts": 1, "passed_at": "2025-01-01T00:00:00+00:00"}},
+    }
+
+    async def assess(*args):
+        return {"passed": False, "mastery_evidence": True, "hint": "Try again."}
+
+    monkeypatch.setattr(assessment, "assess_text_response", assess)
+    monkeypatch.setattr(api_server, "_load_atlas_state", lambda: state)
+    monkeypatch.setattr(api_server, "_save_atlas_state", lambda state: None)
+    monkeypatch.setattr(api_server, "_sync_resume_packet", lambda *args, **kwargs: None)
+    monkeypatch.setattr(api_server, "_append_audit_event", lambda *args, **kwargs: None)
+    monkeypatch.setattr(api_server, "_hydrate_learner_state", lambda *args, **kwargs: None)
+    assert asyncio.run(api_server.atlas_submit({"response": "A first attempt."}))["status"] == "ok"
+    assert state["lesson_history"][0]["last_submission"]["passed"] is False
+    assert asyncio.run(api_server.atlas_next({}))["status"] == "gated"
+
+
 def test_atlas_regenerate_route_is_registered():
     routes = [
         route
