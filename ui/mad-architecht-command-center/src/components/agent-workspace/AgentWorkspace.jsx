@@ -44,6 +44,10 @@ function loadThreads(storageKey = THREADS_KEY) {
     for (const messages of Object.values(parsed)) {
       if (!Array.isArray(messages)) continue
       for (const message of messages) {
+        if (message?.status === 'pending') {
+          message.status = 'error'
+          message.text = 'This page no longer has the request. The result is unknown and the request may still be running. Check saved outputs before retrying.'
+        }
         if (message?.run?.decision_pending) message.run = { ...message.run, decision_pending: '' }
         if (message?.run && message.run.status !== 'awaiting_approval' && !FINISHED_RUN.has(message.run.status)) {
           message.run = { ...message.run, status: 'cancelled', approval: null }

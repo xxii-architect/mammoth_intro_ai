@@ -431,6 +431,10 @@ scope such as topics after a colon. The Agent workspace identifies this as
 curriculum creation and explains how to save and open it in ATLAS. This does
 not guarantee that the model covers every requested topic or that a long-running
 request survives a deployed proxy timeout; expert review remains open.
+After a page reload, an unfinished direct agent request now shows an unknown
+outcome instead of a permanent working indicator. It is not automatically
+retried or marked cancelled; the original request may still be running, and
+this does not provide resumable generation or establish why a request failed.
 
 No numerical "9.9/10" quality guarantee is made. These changes improve observable
 contracts and failure honesty; the remaining reviewed evaluations are separate
