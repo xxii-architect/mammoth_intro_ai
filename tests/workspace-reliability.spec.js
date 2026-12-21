@@ -58,6 +58,30 @@ test('Curriculum agent displays and saves its course from the general Agent work
   expect(errors).toEqual([])
 })
 
+test('Reloaded agent requests show an unknown outcome without retrying', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('mammoth_agent_threads_v1:reader:selected', 'curriculum_agent')
+    localStorage.setItem('mammoth_agent_threads_v1:reader', JSON.stringify({
+      curriculum_agent: [
+        { id: 'user-one', role: 'user', text: 'Create a curriculum about nutrition.' },
+        { id: 'agent-one', role: 'agent', agent_id: 'curriculum_agent', status: 'pending', task: 'Create a curriculum' },
+      ],
+    }))
+  })
+  const requests = []
+  const errors = await mount(page, 'components/agent-workspace/AgentWorkspace', {
+    '/api/run': request => {
+      requests.push(request.postDataJSON())
+      return {}
+    },
+  })
+  await expect(page.getByText('The result is unknown and the request may still be running.', { exact: false })).toBeVisible()
+  await expect(page.getByText('Create a curriculum about nutrition.')).toBeVisible()
+  await expect(page.getByText('Creating the course and authoring lessons one at a time.', { exact: false })).toHaveCount(0)
+  expect(requests).toEqual([])
+  expect(errors).toEqual([])
+})
+
 test('Coverage-only feedback is not shown as a passed tutor submission', async ({ page }) => {
   const errors = await mount(page, 'pages/AtlasTutorPage', {
     '/api/atlas/status': {
