@@ -12,9 +12,9 @@ function normalizeEntry(entry) {
     id: entry?.id || `${entry?.created_at || ''}-${entry?.title || ''}`,
     project: projectName || 'Learning Project',
     title: String(lesson.title || lesson.lesson_title || entry?.lesson_id || 'Lesson').trim(),
-    status: lastSubmission.passed === true ? 'DONE' : lastSubmission.passed === false ? 'IN_PROGRESS' : 'LOGGED',
+    status: lastSubmission.mastery_evidence === false ? 'IN_PROGRESS' : lastSubmission.passed === true ? 'DONE' : lastSubmission.passed === false ? 'IN_PROGRESS' : 'LOGGED',
     created_at: String(entry?.updated_at || entry?.created_at || '').trim(),
-    confidence: Number(lastSubmission?.score || 0),
+    confidence: lastSubmission.mastery_evidence === false ? 0 : Number(lastSubmission?.score || 0),
   }
 }
 
@@ -127,7 +127,7 @@ export default function ProjectsPage() {
                   <div style={{ fontSize: '0.68rem', textTransform: 'uppercase', letterSpacing: '0.1em', color: 'var(--txt-mut)' }}>Avg confidence</div>
                   <div style={{ marginTop: 4, fontSize: '1rem', color: 'var(--mm-color-system-default)', fontFamily: 'JetBrains Mono,monospace', display: 'flex', alignItems: 'center', gap: 6 }}>
                     <ClipboardList size={14} />
-                    {project.avgConfidence}/10
+                    {project.confidenceCount ? `${project.avgConfidence}/10` : 'Not assessed'}
                   </div>
                 </div>
               </div>

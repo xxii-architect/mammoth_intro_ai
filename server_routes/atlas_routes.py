@@ -351,8 +351,14 @@ async def atlas_submit(body: Dict[str, Any]):
             files = {"solution.py": code}
             result = await session.submit(files)
 
+        lesson_id = str(state.get("lesson_id") or "")
+        previous_entry = _matching_history_entry(state, lesson_id) or {}
+        previous_submission = previous_entry.get("last_submission")
+        if not isinstance(previous_submission, dict):
+            previous_submission = state.get("last_submission")
         telemetry_entry = tutor_delivery.record_attempt(
-            _lesson_telemetry(state), str(state.get("lesson_id") or ""), result
+            _lesson_telemetry(state), lesson_id, result,
+            previous_submission=previous_submission if isinstance(previous_submission, dict) else None,
         )
         stall = tutor_delivery.stall_signal(telemetry_entry)
         if isinstance(result, dict):

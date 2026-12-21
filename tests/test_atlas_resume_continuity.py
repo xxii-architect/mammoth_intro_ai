@@ -130,6 +130,32 @@ def test_resume_packet_does_not_describe_coverage_as_a_pass(monkeypatch, tmp_pat
     assert "submission passed" not in summary
 
 
+def test_coverage_feedback_does_not_leak_pass_claims_into_saved_recaps(monkeypatch, tmp_path):
+    notes_file = tmp_path / "notes.json"
+    notes_file.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(api_server, "NOTES_FILE", notes_file)
+    state = {
+        "lesson_id": "l1",
+        "current_lesson": {"lesson_id": "l1", "title": "Examples"},
+        "current_exercise": {"prompt": "Explain."},
+        "last_submission": {"passed": True, "mastery_evidence": False, "hint": "Review your reasoning."},
+        "lesson_history": [{
+            "lesson_id": "l1", "lesson": {"lesson_id": "l1", "title": "Examples"},
+            "summary": "Your last attempt passed.",
+            "last_submission": {"passed": True, "mastery_evidence": False, "hint": "Review your reasoning."},
+        }],
+    }
+
+    packet = api_server._build_resume_packet(state, "l1")
+    assert "coverage" in packet["prior_work_summary"].lower()
+    assert "passed" not in packet["prior_work_summary"].lower()
+    assert "coverage" in api_server._build_lesson_recap(state).lower()
+    assert "passed" not in api_server._build_lesson_recap(state).lower()
+    review = api_server._build_lesson_review(state)
+    assert "Increase challenge difficulty" not in review["focus_next"]
+    assert any("understanding" in item.lower() for item in review["focus_next"])
+
+
 def test_lesson_notes_rebuilds_resources_without_unrelated_plan_fallback(monkeypatch, tmp_path):
     import asyncio
 

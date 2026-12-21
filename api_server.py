@@ -5390,7 +5390,11 @@ def _build_lesson_recap(state: Dict[str, Any]) -> str:
     objectives = lesson.get("objectives") or []
     title = lesson.get("title") or "Current lesson"
     prompt = exercise.get("prompt") or ""
-    status = "passed" if submission.get("passed") else "in progress"
+    status = (
+        "coverage feedback only; understanding was not assessed"
+        if submission.get("mastery_evidence") is False
+        else "passed" if submission.get("passed") else "in progress"
+    )
     return (
         f"Lesson recap: {title}.\n"
         f"Objectives: {objectives}.\n"
@@ -5421,8 +5425,14 @@ def _build_lesson_quiz(state: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def _build_lesson_review(state: Dict[str, Any]) -> Dict[str, Any]:
     submission = state.get("last_submission") or {}
-    passed = bool(submission.get("passed"))
     hint = submission.get("hint") or "No submission feedback yet."
+    if submission.get("mastery_evidence") is False:
+        return {
+            "strengths": ["You submitted a response for coverage feedback."],
+            "focus_next": ["Check your understanding with a lesson-grounded assessment or tutor."],
+            "coach_note": hint,
+        }
+    passed = bool(submission.get("passed"))
     return {
         "strengths": ["Consistent lesson activity"] if passed else ["You are actively iterating"],
         "focus_next": [
@@ -5778,16 +5788,18 @@ def _flashcards_for_lesson(state: Dict[str, Any], lesson_id: Optional[str]) -> L
 def _summarize_prior_work(state: Dict[str, Any], lesson_id: Optional[str]) -> str:
     entry = _matching_history_entry(state, lesson_id)
     lesson = _find_lesson_snapshot(state, lesson_id)
-    if entry and entry.get("summary"):
-        return str(entry["summary"])
     submission = entry.get("last_submission") if entry else None
     if not isinstance(submission, dict):
         submission = state.get("last_submission") if str(state.get("lesson_id") or "") == str(lesson_id or "") else {}
+    if entry and entry.get("summary") and (submission or {}).get("mastery_evidence") is not False:
+        return str(entry["summary"])
     exercise = (entry or {}).get("exercise") if entry else {}
     objective_count = len([item for item in (lesson.get("objectives") or []) if str(item).strip()])
     prompt = str((exercise or {}).get("prompt") or "").strip()
     hint = str((submission or {}).get("hint") or (submission or {}).get("error") or "").strip()
-    if submission:
+    if (submission or {}).get("mastery_evidence") is False:
+        status_line = "the last attempt received coverage-only feedback, not an assessment of understanding"
+    elif submission:
         status_line = "last attempt passed" if bool(submission.get("passed")) else "last attempt still needed work"
     else:
         status_line = "you explored this lesson earlier"

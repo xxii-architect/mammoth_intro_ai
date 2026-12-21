@@ -58,7 +58,7 @@ generated_reports/
 # MammothOS runtime / local state
 .mammoth/*.json
 .mammoth/*.jsonl
-.mammoth/**/*.transaction.lock
+.mammoth/**/*.lock
 .mammoth/seccomp.json
 .mammoth/chat_threads/
 .mammoth/uploads/

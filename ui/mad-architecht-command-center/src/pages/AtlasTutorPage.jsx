@@ -552,8 +552,12 @@ export default function AtlasTutorPage({ conversationOnly = false, sharedState, 
   }, [result, learnerContext])
 
   const confidenceSummary = useMemo(() => {
-    const rawConfidence = Number(result?.confidence ?? result?.confidence_score ?? result?.score ?? learnerContext?.confidence ?? learnerContext?.mastery ?? lastSubmission?.score ?? 0)
-    const confidence = Number.isFinite(rawConfidence)
+    const resultConfidence = result?.mastery_evidence === false ? null : result?.confidence ?? result?.confidence_score ?? result?.score
+    const submissionScore = lastSubmission?.mastery_evidence === false ? null : lastSubmission?.score
+    const candidate = resultConfidence ?? learnerContext?.confidence ?? learnerContext?.mastery ?? submissionScore
+    const coverageOnly = result?.mastery_evidence === false || lastSubmission?.mastery_evidence === false
+    const rawConfidence = Number(candidate ?? 0)
+    const confidence = candidate == null && coverageOnly ? null : Number.isFinite(rawConfidence)
       ? Math.max(0, Math.min(100, rawConfidence > 1 ? rawConfidence : rawConfidence * 100))
       : 0
     const focusAreas = Array.isArray(result?.focus_areas)
@@ -565,10 +569,10 @@ export default function AtlasTutorPage({ conversationOnly = false, sharedState, 
       ? `Continue with ${learnerContext?.recommended_difficulty || result?.recommended_difficulty || 'steady'} pacing.`
       : 'Keep the current learning loop going.'
     return {
-      confidence: Math.round(confidence),
+      confidence: confidence === null ? null : Math.round(confidence),
       focusAreas,
       nextStep,
-      status: confidence >= 80 ? 'High confidence' : confidence >= 55 ? 'Moderate confidence' : 'Needs reinforcement',
+      status: confidence === null ? 'Not assessed' : confidence >= 80 ? 'High confidence' : confidence >= 55 ? 'Moderate confidence' : 'Needs reinforcement',
     }
   }, [result, learnerContext, lastSubmission])
 
@@ -818,8 +822,8 @@ export default function AtlasTutorPage({ conversationOnly = false, sharedState, 
             </div>
             {lastSubmission && (
               <div style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border)', marginBottom: 8 }}>
-                <div style={{ color: lastSubmission.passed ? '#22c55e' : '#f87171', fontSize: '0.75rem', fontWeight: 600, marginBottom: 4 }}>
-                  {lastSubmission.passed ? 'Latest submission passed' : 'Latest submission needs work'}
+                <div style={{ color: lastSubmission.mastery_evidence === false ? 'var(--txt-sec)' : lastSubmission.passed ? '#22c55e' : '#f87171', fontSize: '0.75rem', fontWeight: 600, marginBottom: 4 }}>
+                  {lastSubmission.mastery_evidence === false ? 'Coverage feedback (not mastery)' : lastSubmission.passed ? 'Latest submission passed' : 'Latest submission needs work'}
                 </div>
                 <div style={{ color: 'var(--txt-sec)', fontSize: '0.68rem', lineHeight: 1.5 }}>
                   {lastSubmission.hint || lastSubmission.error || 'Submission recorded.'}
@@ -902,7 +906,7 @@ export default function AtlasTutorPage({ conversationOnly = false, sharedState, 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 10 }}>
                 <div style={{ padding: '10px 12px', borderRadius: 10, background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border)' }}>
                   <div style={{ fontSize: '0.68rem', letterSpacing: '0.12em', textTransform: 'uppercase', color: 'var(--txt-mut)' }}>Confidence</div>
-                  <div style={{ marginTop: 6, fontSize: '1.35rem', fontWeight: 800, color: 'var(--mm-color-system-default)' }}>{confidenceSummary.confidence}%</div>
+                  <div style={{ marginTop: 6, fontSize: '1.35rem', fontWeight: 800, color: 'var(--mm-color-system-default)' }}>{confidenceSummary.confidence === null ? 'Not assessed' : `${confidenceSummary.confidence}%`}</div>
                 </div>
                 <div style={{ padding: '10px 12px', borderRadius: 10, background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border)' }}>
                   <div style={{ fontSize: '0.68rem', letterSpacing: '0.12em', textTransform: 'uppercase', color: 'var(--txt-mut)' }}>Difficulty</div>

@@ -58,6 +58,34 @@ test('Curriculum agent displays and saves its course from the general Agent work
   expect(errors).toEqual([])
 })
 
+test('Coverage-only feedback is not shown as a passed tutor submission', async ({ page }) => {
+  const errors = await mount(page, 'pages/AtlasTutorPage', {
+    '/api/atlas/status': {
+      lesson_id: 'lesson-one', current_lesson: { title: 'Evidence' },
+      last_submission: { passed: true, mastery_evidence: false, score: 1, hint: 'Check the reasoning.' },
+    },
+  })
+  await expect(page.getByText('Coverage feedback (not mastery)', { exact: true })).toBeVisible()
+  await expect(page.getByText('Latest submission passed')).toHaveCount(0)
+  await expect(page.getByText('High confidence')).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test('Project progress excludes coverage-only feedback from completions and confidence', async ({ page }) => {
+  const errors = await mount(page, 'pages/ProjectsPage', {
+    '/api/atlas/status': { lesson_history: [
+      { lesson_id: 'coverage', lesson: { title: 'Coverage course' }, last_submission: { passed: true, mastery_evidence: false, score: 1 } },
+      { lesson_id: 'assessed', lesson: { title: 'Assessed course' }, last_submission: { passed: true, mastery_evidence: true, score: 8 } },
+    ] },
+  })
+  const coverage = page.locator('section').filter({ hasText: 'Coverage course' })
+  const assessed = page.locator('section').filter({ hasText: 'Assessed course' })
+  await expect(coverage).toContainText('Completed0')
+  await expect(coverage).toContainText('Not assessed')
+  await expect(assessed).toContainText('Completed1')
+  expect(errors).toEqual([])
+})
+
 test('Tenant ceilings use exact microUSD, backend membership and explicit errors', async ({ page }) => {
   const requests = []
   let fail = false
