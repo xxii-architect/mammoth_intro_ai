@@ -50,6 +50,7 @@ test('Curriculum agent displays and saves its course from the general Agent work
   await page.getByRole('button', { name: 'Send', exact: true }).click()
   const preview = page.getByRole('article', { name: 'Curriculum preview' })
   await expect(preview.getByRole('heading', { name: 'Python foundations' })).toBeVisible()
+  await expect(preview.getByText('Automated checks do not verify requested-topic coverage', { exact: false })).toBeVisible()
   await expect(preview.getByText('Save the curriculum, then open ATLAS', { exact: false })).toBeVisible()
   await preview.getByRole('button', { name: 'Save to my curricula' }).click()
   await expect(preview.getByRole('status')).toHaveText('Saved to your curricula.')

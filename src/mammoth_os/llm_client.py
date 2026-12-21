@@ -183,10 +183,16 @@ def _is_transient_provider_error(exc: BaseException) -> bool:
 
 
 def _is_fallback_eligible_error(exc: BaseException) -> bool:
-    return _is_billing_or_auth_error(exc) or _is_transient_provider_error(exc)
+    return (
+        getattr(exc, "code", None) == "model_not_found"
+        or _is_billing_or_auth_error(exc)
+        or _is_transient_provider_error(exc)
+    )
 
 
 def _classify_provider_error(exc: BaseException) -> str:
+    if getattr(exc, "code", None) == "model_not_found":
+        return "model_unavailable"
     lowered = str(exc).lower()
     if any(token in lowered for token in ("insufficient_quota", "billing", "quota", "credit", "payment", "429", "insufficient balance")):
         return "quota_or_billing"

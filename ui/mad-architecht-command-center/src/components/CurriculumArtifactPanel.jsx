@@ -45,7 +45,7 @@ export default function CurriculumArtifactPanel({ curriculum, onStart, onSaved, 
       <p>{recorded && !saved
         ? 'Recorded readiness is unverified. Save to recheck this curriculum; it may remain a draft.'
         : ready ? 'Ready for learner review' : 'Draft: teaching content needs review or regeneration'}</p>
-      <p style={{ color: 'var(--txt-sec)' }}>Automated checks do not verify factual accuracy or confer professional certification. Duration is an estimate.</p>
+      <p style={{ color: 'var(--txt-sec)' }}>Automated checks do not verify requested-topic coverage or factual accuracy, or confer professional certification. Duration is an estimate.</p>
       {course.generation_warnings?.length > 0 && <details><summary>Generation warnings ({course.generation_warnings.length})</summary><ul>{course.generation_warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></details>}
       {(course.modules || []).map((module, index) => (
         <details key={module.module_id || index} style={{ margin: '10px 0' }}>

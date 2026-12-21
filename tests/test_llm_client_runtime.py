@@ -144,6 +144,34 @@ def test_fallback_adapter_uses_next_provider_for_network_failure():
     assert adapter.last_used_provider == "local"
 
 
+def test_fallback_uses_next_provider_for_explicit_missing_model():
+    class ModelNotFound(Exception):
+        code = "model_not_found"
+
+    class UnavailableModel(LocalAdapter):
+        async def generate(self, prompt, **kwargs):
+            raise ModelNotFound("The requested model is unavailable.")
+
+    adapter = FallbackAdapter(UnavailableModel(), HealthyFallback(), primary_name="openai", fallback_name="local")
+    assert asyncio.run(adapter.generate("hello")) == "fallback-response"
+    assert adapter.last_used_provider == "local"
+    assert adapter.last_fallback_reason == "model_unavailable"
+
+
+def test_unrelated_not_found_does_not_trigger_model_fallback():
+    class UnrelatedNotFound(Exception):
+        code = "resource_not_found"
+
+    class Broken(LocalAdapter):
+        async def generate(self, prompt, **kwargs):
+            raise UnrelatedNotFound("404")
+
+    adapter = FallbackAdapter(Broken(), HealthyFallback())
+    with pytest.raises(UnrelatedNotFound):
+        asyncio.run(adapter.generate("hello"))
+    assert adapter.last_fallback_used is False
+
+
 def test_fallback_adapter_describe_runtime_state_reports_contract_version():
     adapter = FallbackAdapter(BrokenProvider(), HealthyFallback(), primary_name="deepseek", fallback_name="local")
     state = adapter.describe_runtime_state()
