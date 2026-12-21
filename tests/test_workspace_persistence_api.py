@@ -98,7 +98,8 @@ def test_artifact_run_lookup_never_reads_foreign_tasks(monkeypatch):
         {"id": token, "email": f"{token}@example.test", "is_admin": False} if token in {"alice", "bob"} else None
     ))
     states = {"alice": {"workspace_artifacts": [
-        {"id": "own", "body": "Own report", "origin": {"task_id": "own-task", "trace_id": "own-trace"}},
+        {"id": "own", "body": "Own report", "snapshot": {"curriculum": {"title": "Alice's private course"}},
+         "origin": {"task_id": "own-task", "trace_id": "own-trace"}},
         {"id": "foreign-ref", "body": "Claimed link", "origin": {"task_id": "bob-task", "trace_id": "bob-trace"}},
         {"id": "mismatch", "body": "Bad link", "origin": {"task_id": "own-task", "trace_id": "wrong"}},
         {"id": "history", "body": "Saved report", "origin": {"trace_id": "saved-trace"}},
@@ -113,6 +114,7 @@ def test_artifact_run_lookup_never_reads_foreign_tasks(monkeypatch):
     alice = {"Authorization": "Bearer alice"}
     own = client.get("/api/workspace/artifacts/own/run", headers=alice)
     assert own.status_code == 200 and own.json()["task"]["status"] == "failed"
+    assert own.json()["snapshot"]["curriculum"]["title"] == "Alice's private course"
     assert own.json()["saved_history"] is None
     for artifact_id in ("foreign-ref", "mismatch", "missing"):
         response = client.get(f"/api/workspace/artifacts/{artifact_id}/run", headers=alice)

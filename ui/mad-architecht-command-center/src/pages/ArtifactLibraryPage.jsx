@@ -23,11 +23,26 @@ function saveBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+function isPreviewableCurriculum(course) {
+  const object = value => value && typeof value === 'object' && !Array.isArray(value)
+  const text = value => value == null || typeof value === 'string'
+  const texts = value => value == null || (Array.isArray(value) && value.every(text))
+  const quality = course?.quality
+  return object(course) && text(course.title) && text(course.subject) && texts(course.generation_warnings)
+    && (quality == null || (object(quality) && (quality.lessons == null || (
+      Array.isArray(quality.lessons) && quality.lessons.every(item => object(item) && texts(item.errors))
+    ))))
+    && Array.isArray(course.modules) && course.modules.every(module => object(module)
+      && text(module.title) && Array.isArray(module.lessons) && module.lessons.every(lesson => object(lesson)
+        && text(lesson.title) && text(lesson.summary) && text(lesson.content) && texts(lesson.objectives)))
+}
+
 function ArtifactProvenance({ item }) {
   const [run, setRun] = useState(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [open, setOpen] = useState(false)
+  const recordedCourse = item.agent_id === 'curriculum_agent' ? run?.snapshot?.curriculum : undefined
   const loadRun = async () => {
     setLoading(true)
     setError('')
@@ -71,6 +86,9 @@ function ArtifactProvenance({ item }) {
         {run.snapshot && (item.artifact_type === 'team_run'
           ? <PlanExecuteResultPanel planRun={run.snapshot} />
           : <StepOutput artifact={run.snapshot} />)}
+        {recordedCourse !== undefined && (isPreviewableCurriculum(recordedCourse)
+          ? <CurriculumArtifactPanel curriculum={recordedCourse} recorded />
+          : <p role="alert">This recorded curriculum cannot be previewed. Export the complete JSON to inspect it.</p>)}
         {run.task && <><p>Task: {run.task.id} - {run.task.status}</p><pre>{JSON.stringify(run.task, null, 2)}</pre></>}
         {run.saved_history && <details><summary>Saved result (client-supplied)</summary><pre>{JSON.stringify(run.saved_history, null, 2)}</pre></details>}
       </>}

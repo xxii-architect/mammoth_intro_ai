@@ -123,6 +123,42 @@ def test_run_auto_save_keeps_full_content_type_provenance_and_distinct_runs(monk
         assert artifact["revision"] == 1
 
 
+def test_curriculum_run_archives_complete_course_without_rerunning(monkeypatch):
+    state, calls = {}, []
+    monkeypatch.setattr(api_server, "_AUTH_REQUIRED", False)
+    monkeypatch.setattr(api_server, "_agent_registry_ok", True)
+    monkeypatch.setattr(api_server, "_load_atlas_state", lambda: state)
+    monkeypatch.setattr(api_server, "_save_atlas_state", lambda payload: None)
+    monkeypatch.setattr(api_server, "_upsert_task", lambda *args, **kwargs: {"id": args[0], "title": args[1]})
+    monkeypatch.setattr(api_server, "_append_activity", lambda *args, **kwargs: None)
+    monkeypatch.setattr(agent_registry_mod, "agent_registry", _DummyRegistry())
+    course = {
+        "curriculum_id": "course-1", "title": "Nutrition course", "subject": "Nutrition",
+        "modules": [{"title": "Foundations", "lessons": [{"title": "Lesson", "content": "Teaching content."}]}],
+        "quality": {"ready": False},
+    }
+
+    def generate(name, payload):
+        calls.append(name)
+        return {"status": "ok", "summary": "A complete saved curriculum result.", "curriculum": course, "quality": course["quality"]}
+
+    monkeypatch.setattr(api_server, "registry_run_agent", generate)
+    response = asyncio.run(api_server.run_agent({
+        "intent": "lesson_curriculum", "agent_id": "curriculum_agent", "trace_id": "course-trace",
+        "payload": {"prompt": "Create a nutrition curriculum"},
+        "execution_policy": {"max_attempts": 1, "required_fields": ["status", "curriculum"]},
+    }))
+    assert calls == ["curriculum"]
+    assert response["result"]["artifact_save"]["status"] == "saved"
+    artifact = state["workspace_artifacts"][0]
+    assert artifact["title"] == "Nutrition course"
+    assert artifact["category"] == "curricula"
+    assert artifact["agent_id"] == "curriculum_agent"
+    assert artifact["artifact_status"] == "draft"
+    assert artifact["snapshot"]["curriculum"] == course
+    assert artifact["origin"]["trace_id"] == "course-trace"
+
+
 def test_longform_publication_failure_is_archived_without_broken_download_or_model_replay(monkeypatch):
     state, calls = {}, []
     monkeypatch.setattr(api_server, "_AUTH_REQUIRED", False)

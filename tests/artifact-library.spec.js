@@ -17,8 +17,8 @@ const fixtures = [
   { id: 'lesson', title: 'Variable practice', body: 'Explain assignment.', category: 'lessons', artifact_status: 'ready', agent_id: 'tutor_agent', created_at: '2026-10-04T12:00:00', origin: { page: 'atlas', lesson_id: 'lesson-one' } },
 ]
 
-async function mountLibrary(page, { loadFailure = false, deleteFailure = false, curriculaFailure = false, docxFailure = false, runFailure = false } = {}) {
-  let outputs = fixtures.map(item => ({ ...item }))
+async function mountLibrary(page, { loadFailure = false, deleteFailure = false, curriculaFailure = false, docxFailure = false, runFailure = false, extraOutputs = [], savedReady = false } = {}) {
+  let outputs = [...fixtures, ...extraOutputs].map(item => ({ ...item }))
   const requests = []
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
@@ -26,13 +26,14 @@ async function mountLibrary(page, { loadFailure = false, deleteFailure = false, 
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
-    requests.push({ path, method: request.method(), headers: request.headers() })
+    requests.push({ path, method: request.method(), headers: request.headers(), body: request.method() === 'POST' ? request.postDataJSON() : null })
     const account = request.headers().authorization
     let data
     if (path.endsWith('/run')) {
       return route.fulfill({ status: runFailure ? 404 : 200, contentType: 'application/json', body: JSON.stringify(runFailure
         ? { error: 'Recorded run is unavailable for your account.' }
-        : path.includes('/research/') ? { status: 'ok', task: null, saved_history: null, snapshot: fixtures[0].snapshot }
+        : outputs.find(item => path === `/api/workspace/artifacts/${item.id}/run`)?.snapshot
+          ? { status: 'ok', task: null, saved_history: null, snapshot: outputs.find(item => path === `/api/workspace/artifacts/${item.id}/run`).snapshot }
           : { status: 'ok', task: { id: 'task-parser', status: 'failed', details: { trace_id: 'trace-parser' } }, saved_history: null, notice: 'Recorded state only. Run success does not verify code safety.' }) })
     }
     if (path.startsWith('/api/download-docx/')) {
@@ -40,7 +41,9 @@ async function mountLibrary(page, { loadFailure = false, deleteFailure = false, 
     }
     if (path === '/api/atlas/curricula') {
       if (curriculaFailure) return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ detail: 'Course store unavailable' }) })
-      data = { curricula: account === 'Bearer second-account' ? [] : [{
+      data = request.method() === 'POST'
+        ? { status: 'ok', curriculum: { ...request.postDataJSON().curriculum, quality: { ready: savedReady } } }
+        : { curricula: account === 'Bearer second-account' ? [] : [{
         saved_at: '2026-10-05T14:00:00', curriculum: { curriculum_id: 'nutrition-course', title: 'Nutrition course', subject: 'Nutrition', quality: { ready: false }, modules: [] },
       }] }
     } else if (request.method() === 'DELETE') {
@@ -89,6 +92,51 @@ test('snapshot-only results reopen and export the original complete JSON without
   await report.getByRole('button', { name: 'Export complete JSON', exact: true }).click()
   const download = await downloadPromise
   expect(JSON.parse(await readFile(await download.path(), 'utf8'))).toEqual(fixtures[0].snapshot)
+  expect(requests.every(request => request.method === 'GET')).toBe(true)
+  expect(errors).toEqual([])
+})
+
+for (const savedReady of [true, false]) {
+  test(`recorded curriculum can be reviewed and saved without regeneration (${savedReady ? 'ready' : 'draft'})`, async ({ page }) => {
+    const curriculum = {
+      curriculum_id: 'recovered-course', title: 'Recovered course', subject: 'Nutrition',
+      quality: { ready: true }, modules: [{ module_id: 'module-1', title: 'Foundations', lessons: [
+        { lesson_id: 'lesson-1', title: 'First lesson', summary: 'Basics', objectives: ['Learn basics'], content: 'Real saved lesson content.' },
+      ] }],
+    }
+    const { requests, errors } = await mountLibrary(page, {
+      savedReady,
+      extraOutputs: [{ id: 'recovered', title: 'Archived curriculum', body: 'Saved output.', category: 'research', artifact_type: 'report',
+        artifact_status: 'unknown', agent_id: 'curriculum_agent', snapshot: { status: 'ok', curriculum } }],
+    })
+    const archived = page.getByRole('article', { name: 'Archived curriculum' })
+    await archived.getByRole('button', { name: 'View recorded run', exact: true }).click()
+    const preview = archived.getByRole('article', { name: 'Curriculum preview' })
+    await expect(preview).toContainText('Recorded readiness is unverified')
+    await preview.getByText('Foundations (1 lessons)').click()
+    await preview.getByText('First lesson', { exact: true }).click()
+    await expect(preview).toContainText('Real saved lesson content.')
+    await expect(preview.getByRole('button', { name: 'Start this curriculum' })).toHaveCount(0)
+    await preview.getByRole('button', { name: 'Save to my curricula' }).click()
+    await expect(preview).toContainText(savedReady ? 'Ready for learner review' : 'Draft: teaching content needs review or regeneration')
+    await expect(preview).toContainText('Saved to your curricula.')
+    const writes = requests.filter(request => request.method !== 'GET')
+    expect(writes).toHaveLength(1)
+    expect(writes[0].path).toBe('/api/atlas/curricula')
+    expect(writes[0].body).toEqual({ curriculum })
+    expect(errors).toEqual([])
+  })
+}
+
+test('malformed recorded curricula remain exportable without breaking the library', async ({ page }) => {
+  const { requests, errors } = await mountLibrary(page, { extraOutputs: [{
+    id: 'malformed', title: 'Malformed curriculum', body: 'Saved output.', category: 'research',
+    agent_id: 'curriculum_agent', snapshot: { curriculum: { title: 'Broken', modules: 'invalid' } },
+  }] })
+  const archived = page.getByRole('article', { name: 'Malformed curriculum' })
+  await archived.getByRole('button', { name: 'View recorded run', exact: true }).click()
+  await expect(archived.getByRole('alert')).toContainText('cannot be previewed')
+  await expect(archived.getByRole('button', { name: 'Export complete JSON' })).toBeVisible()
   expect(requests.every(request => request.method === 'GET')).toBe(true)
   expect(errors).toEqual([])
 })
