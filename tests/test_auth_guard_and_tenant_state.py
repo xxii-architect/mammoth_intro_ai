@@ -17,6 +17,89 @@ def test_auth_guard_blocks_unauthenticated_requests(monkeypatch):
     assert payload["status"] == "error"
 
 
+def test_free_agent_surfaces_enforced_without_blocking_atlas(monkeypatch, tmp_path):
+    monkeypatch.setattr(api_server, "_AUTH_REQUIRED", True)
+    monkeypatch.setattr(api_server, "MAMMOTH_DIR", tmp_path)
+    monkeypatch.setattr(api_server, "ATLAS_STATE_DIR", tmp_path)
+    monkeypatch.setenv("MAMMOTH_BETA_TESTER_USER_IDS", "beta")
+    monkeypatch.setenv("MAMMOTH_FREE_DAILY_TOKEN_LIMIT", "50000")
+    monkeypatch.setattr(api_server, "_resolve_supabase_user", lambda token: {
+        "id": token, "email": f"{token}@example.com", "is_admin": token == "admin",
+    })
+    monkeypatch.setattr(api_server, "_load_atlas_state", lambda: {
+        "tier": "pro" if api_server._current_request_user_id() == "pro" else "explorer",
+    })
+    client = TestClient(api_server.app)
+
+    def headers(user):
+        return {"Authorization": f"Bearer {user}"}
+
+    for path in ("/api/run", "/api/plan", "/api/plan-execute", "/api/mammoth/chat", "/api/mammoth/chat/stream", "/api/mammoth/runs",
+                 "/api/mammoth/runs/example/approval", "/api/mammoth/runs/example/continue"):
+        response = client.post(path, headers=headers("free"), json={"surface": "agent_workspace"})
+        assert response.status_code == 403
+        assert response.json()["code"] == "tier_required"
+    assert client.post("/api/mammoth/runs", headers=headers("pro"), json={}).status_code == 400
+    assert client.post("/api/mammoth/runs", headers=headers("beta"), json={}).status_code == 400
+    assert client.post("/api/mammoth/runs", headers=headers("admin"), json={}).status_code == 400
+    assert client.get("/api/entitlements", headers=headers("beta")).json()["beta_tester_access"] is True
+    assert client.get("/api/entitlements", headers=headers("free")).json()["beta_tester_access"] is False
+    for user in ("free", "beta", "guest-id"):
+        assert client.get("/api/runtime/usage", headers=headers(user)).json()["plan_daily_token_limit"] == 50000
+    for user in ("pro", "admin"):
+        assert client.get("/api/runtime/usage", headers=headers(user)).json()["plan_daily_token_limit"] is None
+    assert client.post("/api/atlas/chat", headers=headers("free"), json={}).json()["error"] == "message is required"
+
+
+def test_free_usage_policy_cannot_remove_plan_limit(monkeypatch, tmp_path):
+    monkeypatch.setattr(api_server, "_AUTH_REQUIRED", True)
+    monkeypatch.setattr(api_server, "MAMMOTH_DIR", tmp_path)
+    monkeypatch.setattr(api_server, "_resolve_supabase_user", lambda token: {
+        "id": token, "email": "", "is_admin": False,
+    })
+    monkeypatch.setattr(api_server, "_load_atlas_state", lambda: {"tier": "explorer"})
+    monkeypatch.setenv("MAMMOTH_FREE_DAILY_TOKEN_LIMIT", "12345")
+    client = TestClient(api_server.app)
+    headers = {"Authorization": "Bearer free"}
+    response = client.put("/api/runtime/usage/policy", headers=headers, json={"daily_token_limit": None})
+    assert response.status_code == 200
+    assert response.json()["plan_daily_token_limit"] == 12345
+    assert response.json()["effective_daily_token_limit"] == 12345
+    monkeypatch.setenv("MAMMOTH_FREE_DAILY_TOKEN_LIMIT", "invalid")
+    assert client.get("/api/runtime/usage", headers=headers).status_code == 503
+    assert client.get("/api/entitlements", headers=headers).status_code == 200
+
+
+def test_streamed_beta_run_obeys_free_plan_ceiling(monkeypatch, tmp_path):
+    from mammoth_os.agent_loop import AgentRunner, RunStore, ToolRegistry
+
+    class Model:
+        calls = 0
+
+        async def generate(self, prompt, **kwargs):
+            self.calls += 1
+            return '{"final":"unexpected"}'
+
+    monkeypatch.setattr(api_server, "_AUTH_REQUIRED", True)
+    monkeypatch.setattr(api_server, "MAMMOTH_DIR", tmp_path)
+    monkeypatch.setattr(api_server, "_resolve_supabase_user", lambda token: {
+        "id": token, "email": "", "is_admin": False,
+    })
+    monkeypatch.setattr(api_server, "_load_atlas_state", lambda: {"tier": "explorer"})
+    monkeypatch.setenv("MAMMOTH_BETA_TESTER_USER_IDS", "beta")
+    monkeypatch.setenv("MAMMOTH_FREE_DAILY_TOKEN_LIMIT", "0")
+    model = Model()
+    store = RunStore(tmp_path / "runs")
+    monkeypatch.setattr(api_server, "_AGENT_RUNS", store)
+    monkeypatch.setattr(api_server, "_AGENT_RUNNER", AgentRunner(ToolRegistry(), lambda: model, store))
+    response = TestClient(api_server.app).post(
+        "/api/mammoth/runs", headers={"Authorization": "Bearer beta"}, json={"message": "Hello"},
+    )
+    assert response.status_code == 200
+    assert "run.failed" in response.text
+    assert model.calls == 0
+
+
 def test_auth_guard_scopes_workspace_state_per_user(monkeypatch, tmp_path):
     monkeypatch.setattr(api_server, "_AUTH_REQUIRED", True)
     monkeypatch.setattr(api_server, "ATLAS_FILE", tmp_path / "atlas_cli_session.json")

@@ -792,6 +792,19 @@ def _require_workspace_tier_api(minimum: str = "pro") -> Optional[JSONResponse]:
     )
 
 
+def _request_is_beta_tester() -> bool:
+    user_id = _current_request_user_id("")
+    return bool(user_id and user_id not in {"anonymous", "local"}
+                and user_id in _split_csv_values(os.environ.get("MAMMOTH_BETA_TESTER_USER_IDS", "")))
+
+
+def _require_agent_surface_api() -> Optional[JSONResponse]:
+    blocked = _require_workspace_tier_api("pro")
+    if blocked is not None and blocked.status_code == 403 and _request_is_beta_tester():
+        return None
+    return blocked
+
+
 async def _require_auth_user(request: Request) -> Optional[Dict[str, Any]]:
     """
     Soft per-request auth check.
@@ -2288,10 +2301,26 @@ def _merge_latest_runtime_status(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     return merged
 
 
+def _free_plan_daily_limit():
+    from mammoth_os.shared_state import StateUnavailable
+
+    if not _AUTH_REQUIRED or _request_is_admin() or _current_request_user_id("") in {"", "anonymous"}:
+        return None
+    state = _load_atlas_state()
+    if state.get("developer_access") or str(state.get("tier") or "explorer").strip().lower() in {"pro", "enterprise"}:
+        return None
+    raw = os.environ.get("MAMMOTH_FREE_DAILY_TOKEN_LIMIT", "50000")
+    normalized = raw.lstrip("0") or "0"
+    if not raw.isascii() or not raw.isdecimal() or len(normalized) > 9 or int(normalized) > 100_000_000:
+        raise StateUnavailable("Invalid free-plan daily token limit; model admission is unavailable.")
+    return int(normalized)
+
+
 def _runtime_ledger(user_id=None):
     from mammoth_os.runtime_ledger import RuntimeLedger
     from mammoth_os.repo_access import user_storage_key
 
+    plan_limit = _free_plan_daily_limit
     backend = os.environ.get("MAMMOTH_PRIVATE_USAGE_BACKEND", "local")
     if backend != "local":
         from mammoth_os.postgres_ledger import PostgresRuntimeLedger
@@ -2301,9 +2330,10 @@ def _runtime_ledger(user_id=None):
             raise StateUnavailable("Invalid private usage backend; no fallback is permitted.")
         return PostgresRuntimeLedger(
             os.environ.get("MAMMOTH_POSTGRES_DSN"), os.environ.get("MAMMOTH_STATE_NAMESPACE"),
-            user_id or _current_request_user_id(),
+            user_id or _current_request_user_id(), plan_limit=plan_limit,
         )
-    return RuntimeLedger(MAMMOTH_DIR / "runtime_usage" / f"{user_storage_key(user_id or _current_request_user_id())}.sqlite3")
+    return RuntimeLedger(MAMMOTH_DIR / "runtime_usage" / f"{user_storage_key(user_id or _current_request_user_id())}.sqlite3",
+                         plan_limit=plan_limit)
 
 
 def _completion_ledger(user_id=None, tenant_id=None):

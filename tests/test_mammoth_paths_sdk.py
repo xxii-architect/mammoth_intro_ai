@@ -139,7 +139,8 @@ def test_tenant_audit_preserves_scope_limits_and_errors_without_retries(backend)
 
 
 def test_runtime_usage_and_ceiling_match_wire_contract(backend):
-    snapshot = {"contract": "mammoth.runtime-usage.v1", "daily_token_limit": 0}
+    snapshot = {"contract": "mammoth.runtime-usage.v1", "daily_token_limit": 0,
+                "plan_daily_token_limit": 50000, "effective_daily_token_limit": 0}
     backend.route("GET", "/api/runtime/usage", body=snapshot)
     backend.route("PUT", "/api/runtime/usage/policy", body=snapshot)
     client = MammothPaths(backend.url)

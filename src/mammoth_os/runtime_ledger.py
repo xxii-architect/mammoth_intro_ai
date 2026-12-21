@@ -5,7 +5,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Callable, Dict, Iterator, Optional, Union
 import uuid
 
 from .token_admission import reported_tokens
@@ -31,8 +31,9 @@ def current_ledger() -> Optional["RuntimeLedger"]:
 
 
 class RuntimeLedger:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, plan_limit: Union[Optional[int], Callable[[], Optional[int]]] = None) -> None:
         self.path = path
+        self.plan_limit = plan_limit
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
@@ -67,7 +68,8 @@ class RuntimeLedger:
             limit = db.execute("SELECT daily_tokens FROM policy WHERE id=1").fetchone()[0]
             used = db.execute("SELECT COALESCE(SUM(COALESCE(reported,reserved)),0) FROM attempts WHERE day=?",
                               (now[:10],)).fetchone()[0]
-            if limit is not None and used + tokens > limit:
+            effective_limit = effective_daily_limit(limit, self.plan_limit)
+            if effective_limit is not None and used + tokens > effective_limit:
                 raise RuntimeLimitReached("Daily runtime token ceiling reached; no provider call was started.")
             db.execute("INSERT INTO attempts VALUES (?,?,?,?,?,NULL,?,NULL,'pending')",
                        (identity, now[:10], provider, model, now, tokens))
@@ -110,10 +112,19 @@ class RuntimeLedger:
                     SELECT id FROM (SELECT id,ROW_NUMBER() OVER (
                         PARTITION BY provider ORDER BY finished_at DESC,id DESC) AS position
                         FROM attempts WHERE finished_at IS NOT NULL) WHERE position=1)""").fetchall()
-        return usage_snapshot(limit, dict(totals), observations, now)
+        return usage_snapshot(limit, dict(totals), observations, now, plan_limit=resolve_plan_limit(self.plan_limit))
 
 
-def usage_snapshot(limit, totals, observations, now):
+def resolve_plan_limit(plan_limit):
+    return plan_limit() if callable(plan_limit) else plan_limit
+
+
+def effective_daily_limit(user_limit, plan_limit):
+    limits = [value for value in (user_limit, resolve_plan_limit(plan_limit)) if value is not None]
+    return min(limits) if limits else None
+
+
+def usage_snapshot(limit, totals, observations, now, *, plan_limit=None):
     """Common public contract for local and PostgreSQL ledgers."""
     day = now.date().isoformat()
     providers = []
@@ -124,10 +135,12 @@ def usage_snapshot(limit, totals, observations, now):
                           "health": "stale" if age > 300 else "unavailable" if row["status"] == "failed_unknown" else "available",
                           "source": "completion_attempt", "ttl_seconds": 300})
     counted = totals["reported_tokens"] + totals["unresolved_reserved_tokens"]
+    effective_limit = effective_daily_limit(limit, plan_limit)
     return {"contract": "mammoth.runtime-usage.v1", "day_utc": day,
             "scope": "authenticated_user_all_accounts", "daily_token_limit": limit,
+            "plan_daily_token_limit": plan_limit, "effective_daily_token_limit": effective_limit,
             **dict(totals), "admission_tokens": counted,
-            "remaining_tokens": None if limit is None else max(0, limit - counted),
+            "remaining_tokens": None if effective_limit is None else max(0, effective_limit - counted),
             "accounting_status": "incomplete" if totals["unknown_attempts"] else "reported",
             "currency_spend": None, "invoice_verified": False, "providers": providers,
             "coverage": "leaf_calls_through_llm_completion_only",

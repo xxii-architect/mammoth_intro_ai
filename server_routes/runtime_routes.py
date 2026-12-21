@@ -35,6 +35,16 @@ async def auth_guard_middleware(request: Request, call_next):
             try:
                 if os.environ.get("MAMMOTH_REPLICA_COUNT", "1") != "1":
                     raise StateUnavailable("Multi-replica mode is not enabled: run leases, uploads and learner state still require single-writer storage.")
+                if request.method.upper() == "POST" and (
+                    request.url.path in {
+                        "/api/run", "/api/plan", "/api/plan-execute",
+                        "/api/mammoth/chat", "/api/mammoth/chat/stream", "/api/mammoth/runs",
+                    }
+                    or re.fullmatch(r"/api/mammoth/runs/[^/]+/(?:approval|continue)", request.url.path)
+                ):
+                    blocked = _require_agent_surface_api()
+                    if blocked is not None:
+                        return blocked
                 with ledger_context(_completion_ledger() if effective_user["id"] != "anonymous" else None):
                     return await call_next(request)
             except StateConflict:

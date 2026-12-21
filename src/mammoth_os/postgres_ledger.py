@@ -4,16 +4,17 @@ from datetime import datetime, timezone
 import uuid
 
 from .postgres import database
-from .runtime_ledger import RuntimeLimitReached, usage_snapshot
+from .runtime_ledger import RuntimeLimitReached, effective_daily_limit, resolve_plan_limit, usage_snapshot
 from .shared_state import StateUnavailable
 from .token_admission import reported_tokens
 
 
 class PostgresRuntimeLedger:
-    def __init__(self, dsn, namespace, user_id):
+    def __init__(self, dsn, namespace, user_id, *, plan_limit=None):
         if not dsn or not namespace or not user_id:
             raise StateUnavailable("Shared private admission requires database, namespace and authenticated owner.")
         self.dsn, self.namespace, self.user_id = dsn, namespace, user_id
+        self.plan_limit = plan_limit
 
     def _ensure(self, connection):
         connection.execute(
@@ -50,7 +51,8 @@ class PostgresRuntimeLedger:
                 "SELECT coalesce(sum(coalesce(reported,reserved)),0) FROM public.mammoth_private_runtime_attempts "
                 "WHERE namespace=%s AND user_id=%s AND day=%s", (self.namespace, self.user_id, timestamp[:10]),
             ).fetchone()[0]
-            if limit is not None and used + tokens > limit:
+            effective_limit = effective_daily_limit(limit, self.plan_limit)
+            if effective_limit is not None and used + tokens > effective_limit:
                 raise RuntimeLimitReached("Daily runtime token ceiling reached; no provider call was started.")
             connection.execute(
                 "INSERT INTO public.mammoth_private_runtime_attempts"
@@ -109,4 +111,5 @@ class PostgresRuntimeLedger:
                     (self.namespace, self.user_id),
                 )
                 observations = cursor.fetchall()
-        return usage_snapshot(limit, {key: int(value) for key, value in totals.items()}, observations, now)
+        return usage_snapshot(limit, {key: int(value) for key, value in totals.items()}, observations, now,
+                              plan_limit=resolve_plan_limit(self.plan_limit))

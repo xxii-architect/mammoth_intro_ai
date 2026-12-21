@@ -246,6 +246,7 @@ async def get_entitlements():
         "effective_tier": "developer" if developer_access else effective_tier,
         "developer_access": developer_access,
         "admin_controls_enabled": _request_is_admin(),
+        "beta_tester_access": _request_is_beta_tester(),
         "auth_mode": _auth_mode_from_state(state),
         "session_scope": "workspace_multi_account",
         "tier_updated_at": state.get("tier_updated_at"),

@@ -74,6 +74,44 @@ standalone router modules. Keep shared helpers in the entrypoint or a real
 Operators can inspect `GET /api/audit` or use `GET /api/audit/export` and
 Diagnostics > **Export CSV**, subject to backend access checks.
 
+## Free access and beta launch preparation
+
+With authentication enabled, Explorer users receive an operator-configured
+daily per-login admission ceiling for covered AI completions. The provisional
+default is 50,000 tokens per UTC day; `MAMMOTH_FREE_DAILY_TOKEN_LIMIT` can be
+set to a whole number from 0 to 100,000,000. Invalid values fail closed. This
+is a product starting point, not a measured cost target or an unlimited-use
+promise. Admins, Pro/Enterprise and developer access retain their existing
+personal or tenant limits instead of this Explorer limit. A user can set a
+lower personal ceiling, but cannot raise or remove the plan ceiling.
+
+The limit applies to leaf calls passing through shared completion admission.
+Reservations include estimated input and output allowances; unknown outcomes
+retain their reservations, and reported usage can exceed an estimate. Internal
+provider SDK retries, embeddings, custom paths and invoices are not separately
+covered. It is not a dollar cap. Per-login quotas alone do not prevent repeated
+anonymous signups or control deployment-wide spend. Keep anonymous signups
+disabled in Supabase as well as the guest UI until operator-reviewed
+anti-abuse, provider/tenant spend controls, storage, monitoring and incident
+procedures are in place.
+
+Agent Workspace and Mammoth Mind start/chat/continuation APIs require Pro,
+developer, admin or explicitly allowlisted beta access; owned run retrieval and
+cancellation remain available. ATLAS learning routes continue to use their
+existing access and learning controls. Configure server-side beta access with
+`MAMMOTH_BETA_TESTER_USER_IDS`; frontend-only
+email lists are not authorization. Beta access does not confer host or admin
+rights, a paid subscription, or an exemption from the Explorer ceiling.
+Existing beta deployments must migrate their allowlists before rollout.
+
+Before public trials or billing, prepare for qualified legal review: document
+actual guest/account data, provider subprocessors and retention; verify the
+account-erasure process and its exceptions; decide age and educational-use
+scope; review trial limits, expiration and data portability; and obtain advice
+on applicable privacy, consumer, subscription, renewal, cancellation, refund
+and tax obligations for the jurisdictions served. Do not claim compliance or
+enable checkout based on this checklist. Billing remains disabled.
+
 ## What this release changes
 
 Generic JSON collections (notes, tasks, approvals, activity, audit, feedback,
