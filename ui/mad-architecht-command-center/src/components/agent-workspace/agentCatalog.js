@@ -87,8 +87,8 @@ export const AGENT_CATALOG = [
     id: 'curriculum_agent',
     name: 'Curriculum',
     handle: 'curriculum',
-    blurb: 'Frames a lesson or learning path for a topic.',
-    tasks: [{ label: 'Frame a lesson', intent: 'lesson_curriculum', placeholder: 'Which topic and learner level?' }],
+    blurb: 'Creates a structured curriculum with lessons for your topic.',
+    tasks: [{ label: 'Create a curriculum', intent: 'lesson_curriculum', placeholder: 'What subject, topics, and learner level should the curriculum cover?' }],
   },
 ]
 

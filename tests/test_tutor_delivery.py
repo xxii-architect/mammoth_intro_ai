@@ -253,6 +253,37 @@ def test_gate_allows_passed_or_ungraded_lessons():
     )["allowed"] is True
 
 
+def test_coverage_feedback_does_not_create_a_pass_or_unlock_the_gate():
+    telemetry = {}
+    coverage = {"passed": True, "mastery_evidence": False}
+    entry = tutor_delivery.record_attempt(telemetry, "l1", coverage)
+    assert entry["attempts"] == 1
+    assert entry["passed_at"] is None
+    assert entry["failures"] == 0
+    gate = tutor_delivery.comprehension_gate(
+        lesson_id="l1", exercise=CODE_EXERCISE, telemetry_entry=entry, history_submission=coverage,
+    )
+    assert gate["allowed"] is False
+    assert gate["reason"] == "not_verified"
+    assert tutor_delivery.comprehension_gate(
+        lesson_id="l1", exercise=CODE_EXERCISE, telemetry_entry=entry, history_submission=coverage, override=True,
+    )["overridden"] is True
+
+
+def test_coverage_history_does_not_trust_ambiguous_legacy_pass_but_keeps_assessed_pass():
+    coverage = {"passed": True, "mastery_evidence": False}
+    old_entry = {"attempts": 1, "passed_at": "2025-01-01T00:00:00+00:00"}
+    assert not tutor_delivery.comprehension_gate(
+        lesson_id="l1", exercise=CODE_EXERCISE, telemetry_entry=old_entry, history_submission=coverage,
+    )["allowed"]
+    telemetry = {}
+    entry = tutor_delivery.record_attempt(telemetry, "l1", {"passed": True, "mastery_evidence": True})
+    tutor_delivery.record_attempt(telemetry, "l1", coverage)
+    assert tutor_delivery.comprehension_gate(
+        lesson_id="l1", exercise=CODE_EXERCISE, telemetry_entry=entry, history_submission=coverage,
+    )["allowed"]
+
+
 # --- retrieval hygiene ----------------------------------------------------------
 
 def test_clean_chunks_dedupes_and_labels_sources():

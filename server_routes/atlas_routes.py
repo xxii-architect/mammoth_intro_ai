@@ -331,9 +331,16 @@ async def atlas_submit(body: Dict[str, Any]):
 
         if submission_mode == "text":
             response_text = str(body.get("response") or code or "").strip()
-            from mammoth_os.lesson_assessment import assess_text_response
+            from mammoth_os.lesson_assessment import AssessmentInputTooLong, assess_text_response
             try:
                 result = await assess_text_response(response_text, current_lesson, current_exercise, str(state.get("lesson_id") or ""))
+            except AssessmentInputTooLong as exc:
+                result = _evaluate_text_submission(
+                    response_text, lesson=current_lesson, exercise=current_exercise,
+                    track=active_track, lesson_id=str(state.get("lesson_id") or ""),
+                )
+                result["assessment_note"] = f"{exc} This coverage-only feedback does not demonstrate mastery."
+                result["hint"] = f"{exc} {result['hint']}"
             except Exception:
                 logging.getLogger("mammoth.atlas").exception("Lesson-grounded assessment unavailable; using labeled coverage feedback")
                 result = _evaluate_text_submission(

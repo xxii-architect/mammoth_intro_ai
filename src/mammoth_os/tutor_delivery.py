@@ -461,12 +461,15 @@ def record_attempt(
     passed = bool((result or {}).get("passed"))
     entry["attempts"] = int(entry.get("attempts") or 0) + 1
     entry["last_attempt_at"] = _iso(now)
-    if passed:
+    if (result or {}).get("mastery_evidence") is False:
+        pass
+    elif passed:
         entry["consecutive_failures"] = 0
         entry["repeat_error_streak"] = 0
         entry["last_error"] = None
         entry["last_progress_at"] = _iso(now)
         entry["passed_at"] = entry.get("passed_at") or _iso(now)
+        entry["passed_with_evidence"] = True
     else:
         entry["failures"] = int(entry.get("failures") or 0) + 1
         entry["consecutive_failures"] = int(entry.get("consecutive_failures") or 0) + 1
@@ -544,20 +547,28 @@ def comprehension_gate(
     """
     exercise = exercise if isinstance(exercise, dict) else {}
     has_exercise = bool(str(exercise.get("prompt") or exercise.get("description") or "").strip())
-    passed = bool((telemetry_entry or {}).get("passed_at")) or bool((history_submission or {}).get("passed"))
+    telemetry = telemetry_entry or {}
+    submission = history_submission or {}
+    coverage_only = submission.get("mastery_evidence") is False
+    telemetry_passed = bool(telemetry.get("passed_at")) and (
+        not coverage_only or telemetry.get("passed_with_evidence") is True
+    )
+    passed = telemetry_passed or (bool(submission.get("passed")) and not coverage_only)
     attempts = int((telemetry_entry or {}).get("attempts") or 0)
 
     if not lesson_id or not has_exercise or passed:
         return {"allowed": True, "reason": "passed" if passed else "ungated", "overridden": False}
     if override:
         return {"allowed": True, "reason": "override", "overridden": True}
-    if attempts == 0:
+    if coverage_only:
+        message = "The latest feedback checks coverage only, not understanding. Try lesson-grounded assessment or continue anyway."
+    elif attempts == 0:
         message = "You haven't submitted this exercise yet. Try it once before moving on, or continue anyway."
     else:
         message = f"This exercise isn't passing yet ({attempts} attempt{'s' if attempts != 1 else ''}). Keep practicing, or continue anyway."
     return {
         "allowed": False,
-        "reason": "not_attempted" if attempts == 0 else "not_passed",
+        "reason": "not_verified" if coverage_only else "not_attempted" if attempts == 0 else "not_passed",
         "overridden": False,
         "attempts": attempts,
         "message": message,

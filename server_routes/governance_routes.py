@@ -483,11 +483,7 @@ async def mutate_account_workspace(body: Dict[str, Any]):
 
 @app.post("/api/account/delete-request")
 async def request_account_deletion(request: Request):
-    """
-    GDPR Article 17 — Right to erasure.
-    Initiates a soft-delete with a 30-day grace period.
-    The user can cancel at any point before the grace period expires.
-    """
+    """Record an account deletion request; this does not perform erasure."""
     user = await _require_auth_user(request)
     if user is None:
         return JSONResponse({"status": "unauthorized"}, status_code=401)
@@ -500,7 +496,7 @@ async def request_account_deletion(request: Request):
     if existing:
         return JSONResponse({
             "status": "already_requested",
-            "message": "An account deletion request is already pending.",
+            "message": "An account deletion request is already pending. Erasure has not been confirmed.",
             "scheduled_delete_at": existing.get("scheduled_delete_at"),
             "request_id": existing.get("id"),
         })
@@ -530,17 +526,16 @@ async def request_account_deletion(request: Request):
         actor=uid,
         tier="user",
     )
-    # Notify the user via the notifications system
     _create_notification(
-        title="Account deletion scheduled",
-        body=f"Your account is scheduled for permanent deletion in {_DELETION_GRACE_DAYS} days. You can cancel this request any time before then.",
+        title="Account deletion requested",
+        body="Your request is pending. This does not confirm that your account or data has been erased.",
         kind="warning",
         user_id=uid,
         action_url="/account",
     )
     return {
         "status": "ok",
-        "message": f"Account deletion requested. Your data will be permanently deleted in {_DELETION_GRACE_DAYS} days unless you cancel.",
+        "message": "Account deletion requested. This does not confirm that your account or data has been erased.",
         "request_id": record["id"],
         "scheduled_delete_at": scheduled,
         "grace_days": _DELETION_GRACE_DAYS,
@@ -566,12 +561,12 @@ async def get_deletion_status(request: Request):
         "requested_at": req["requested_at"],
         "scheduled_delete_at": req["scheduled_delete_at"],
         "days_remaining": days_remaining,
-        "can_cancel": days_remaining > 0,
+        "can_cancel": True,
     }
 
 @app.post("/api/account/delete-cancel")
 async def cancel_account_deletion(request: Request):
-    """Cancel a pending deletion within the grace period."""
+    """Cancel a pending deletion request."""
     user = await _require_auth_user(request)
     if user is None:
         return JSONResponse({"status": "unauthorized"}, status_code=401)
@@ -618,7 +613,7 @@ async def export_account_data(request: Request):
     state = _load_learning_export_state()
     notes = [n for n in _load_json_file(NOTES_FILE) if str(n.get("user_id") or "") == uid]
     activities = [a for a in _load_json_file(AGENT_ACTIVITY_FILE) if str(a.get("user_id") or "") == uid]
-    notifs = [n for n in _load_notifications() if n.get("user_id") == uid or n.get("user_id") is None]
+    notifs = [_public_notification(n) for n in _load_notifications() if n.get("user_id") == uid or n.get("user_id") is None]
     ratings = [r for r in _load_message_feedback() if str(r.get("user_id") or "") == uid]
 
     export = {

@@ -1186,9 +1186,9 @@ export default function AtlasTutorPage({ conversationOnly = false, sharedState, 
 
             {result && (
               <>
-              <div className="glass-card-solid" style={{ padding: 14, flexShrink: 0, borderLeft: `3px solid ${result.passed ? '#22c55e' : '#ef4444'}` }}>
-                <p style={{ fontSize: '0.78rem', fontWeight: 600, color: result.passed ? '#22c55e' : '#ef4444', marginBottom: 6 }}>
-                  {result.passed ? '✓ PASSED' : result.error ? '✗ ERROR' : '✗ FAILED'}
+              <div className="glass-card-solid" style={{ padding: 14, flexShrink: 0, borderLeft: `3px solid ${result.mastery_evidence === false ? 'var(--border)' : result.passed ? '#22c55e' : '#ef4444'}` }}>
+                <p style={{ fontSize: '0.78rem', fontWeight: 600, color: result.mastery_evidence === false ? 'var(--txt-sec)' : result.passed ? '#22c55e' : '#ef4444', marginBottom: 6 }}>
+                  {result.mastery_evidence === false ? 'Coverage feedback (not mastery)' : result.passed ? '✓ PASSED' : result.error ? '✗ ERROR' : '✗ FAILED'}
                 </p>
                 {result.hint && <p style={{ fontSize: '0.82rem', color: 'var(--txt-sec)', lineHeight: 1.5 }}>{result.hint}</p>}
                 {result.error && <pre style={{ fontSize: '0.76rem', fontFamily: 'JetBrains Mono,monospace', color: '#f87171', whiteSpace: 'pre-wrap' }}>{result.error}</pre>}

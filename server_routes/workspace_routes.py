@@ -585,7 +585,7 @@ async def list_notifications(request: Request, unread_only: bool = False, limit:
     ]
     if unread_only:
         visible = [n for n in visible if not n.get("read")]
-    visible = list(reversed(visible[-limit:]))
+    visible = [_public_notification(n) for n in reversed(visible[-limit:])]
     unread_count = sum(1 for n in visible if not n.get("read"))
     return {"status": "ok", "notifications": visible, "unread_count": unread_count}
 

@@ -178,7 +178,40 @@ def test_loaded_onboarding_notification_and_deletion_routes_keep_existing_contra
         assert api_server._load_notifications()[0]["read"] is True
         result = asyncio.run(api_server.request_account_deletion(Request("alice")))
         assert result["grace_days"] == 30
+        assert "does not confirm" in result["message"]
+        notification = api_server._load_notifications()[-1]
+        assert notification["title"] == "Account deletion requested"
+        assert "does not confirm" in notification["body"]
         assert asyncio.run(api_server.get_deletion_status(Request("alice")))["deletion_pending"] is True
         assert asyncio.run(api_server.get_deletion_status(Request("bob")))["deletion_pending"] is False
+        requests = api_server._load_deletion_requests()
+        requests[0]["scheduled_delete_at"] = "2020-01-01T00:00:00+00:00"
+        api_server._save_deletion_requests(requests)
+        assert asyncio.run(api_server.get_deletion_status(Request("alice")))["can_cancel"] is True
         assert asyncio.run(api_server.cancel_account_deletion(Request("alice")))["status"] == "ok"
         assert api_server._load_deletion_requests()[0]["status"] == "cancelled"
+
+
+def test_legacy_deletion_notification_is_corrected_on_read_without_rewriting(paths, monkeypatch):
+    class Request:
+        pass
+
+    async def user(request):
+        return {"id": "alice"}
+
+    monkeypatch.setattr(api_server, "_require_auth_user", user)
+    original = {
+        "id": "old", "user_id": "alice", "title": "Account deletion scheduled",
+        "body": "Your account is scheduled for permanent deletion in 30 days. You can cancel this request any time before then.",
+        "action_url": "/account", "read": False, "dismissed": False,
+    }
+    unrelated = {**original, "id": "other", "action_url": "/elsewhere"}
+    with state_session():
+        api_server._load_notifications()
+        api_server._save_notifications([original, unrelated])
+        notes = asyncio.run(api_server.list_notifications(Request()))["notifications"]
+        by_id = {note["id"]: note for note in notes}
+        assert by_id["old"]["title"] == "Account deletion requested"
+        assert "does not confirm erasure" in by_id["old"]["body"]
+        assert by_id["other"] == unrelated
+        assert api_server._load_notifications()[0] == original

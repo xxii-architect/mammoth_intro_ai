@@ -74,6 +74,35 @@ def test_outline_rejects_incomplete_or_refused_completion_without_retry(agent, c
     assert course == original
 
 
+def test_original_request_reaches_outline_and_lesson_authoring(agent, monkeypatch):
+    request = "Create a curriculum for Nutrition: protein, carbohydrates, and food labels for a beginner"
+    seen = []
+    monkeypatch.setattr(agent, "_load_from_mammoth_supabase", lambda *args: None)
+    monkeypatch.setattr(agent, "_inject_chunks_into_lessons", lambda curriculum: curriculum)
+
+    async def outline(curriculum, subject, learner_context, course_request):
+        seen.append(("outline", subject, course_request))
+        return curriculum
+
+    async def author(lesson, **kwargs):
+        seen.append(("author", kwargs["subject"], kwargs["course_request"]))
+        return lesson
+
+    monkeypatch.setattr(agent, "_plan_curriculum", outline)
+    monkeypatch.setattr(agent, "_author_lesson_with_llm", author)
+    result = agent.run({"prompt": request, "learner_context": {"recommended_difficulty": "beginner"}})
+    assert result["curriculum"]["subject"] == "Nutrition"
+    assert len(seen) == 10
+    assert all(subject == "Nutrition" and original == request for _, subject, original in seen)
+
+
+def test_outline_prompt_includes_original_scope(agent, course, monkeypatch):
+    client = install(monkeypatch, outline_for(course))
+    request = "Nutrition: protein, carbohydrates, and food labels"
+    asyncio.run(agent._plan_curriculum(course, "Nutrition", {}, request))
+    assert request in client.calls[0]
+
+
 @pytest.mark.parametrize("defect", ["count", "future", "identity", "duplicate"])
 def test_invalid_outline_is_rejected_before_authoring(agent, course, monkeypatch, defect):
     planned = outline_for(course)
@@ -108,11 +137,12 @@ def test_authors_receive_real_sequence_and_navigation_is_manifest_derived(agent,
                "estimated_minutes": 20, "teaching_points": ["Food provides energy.", "Nutrients have distinct roles.", "Dietary choices have context."],
                "examples": ["Example one: compare a food label step by step.", "Example two: distinguish energy from nutrient amounts."]}
     client = install(monkeypatch, payload)
-    result = asyncio.run(agent._author_lesson_with_llm(lesson, subject="Nutrition", module_title="Foundations", curriculum_title="Nutrition", course_sequence=sequence))
+    result = asyncio.run(agent._author_lesson_with_llm(lesson, subject="Nutrition", module_title="Foundations", curriculum_title="Nutrition", course_sequence=sequence, course_request="Include food labels."))
     assert result["next_lesson_id"] == sequence[1]["lesson_id"]
     assert result["next_lesson_title"] == sequence[1]["title"]
     assert result["content"].endswith("Next lesson: Energy and balance.")
     assert "Vitamins and minerals" in client.calls[0]
+    assert "Include food labels." in client.calls[0]
     payload["content"] += "\n\nIn the next lesson we will cover vitamins."
     corrected = asyncio.run(agent._author_lesson_with_llm(lesson, subject="Nutrition", module_title="Foundations", curriculum_title="Nutrition", course_sequence=sequence))
     assert "cover vitamins" not in corrected["content"]

@@ -431,9 +431,35 @@ def test_atlas_submit_text_submission_scores_topic_specific_response(monkeypatch
     assert result["result"]["submission_mode"] == "text"
     assert result["result"]["passed"] is True
     assert result["result"]["score"] >= 0.5
+    assert result["result"]["mastery_evidence"] is False
+    assert state["lesson_telemetry"]["lesson-1"]["passed_at"] is None
+    next_result = asyncio.run(api_server.atlas_next({}))
+    assert next_result["status"] == "gated"
     assert saved["state"]["last_submission"]["submission_mode"] == "text"
     assert memory_calls["awaited"] is True
     assert memory_calls["items"][0]["memory_type"] == "atlas_outcome"
+
+
+def test_oversized_lesson_returns_explained_coverage_without_provider_call(monkeypatch):
+    import mammoth_os.lesson_assessment as assessment
+
+    state = {
+        "topic": "Python", "lesson_id": "lesson-1", "curriculum": {"modules": []},
+        "current_lesson": {"title": "Python", "content": "x" * 18001},
+        "current_exercise": {"submission_mode": "text", "prompt": "Explain Python."},
+    }
+    monkeypatch.setattr(assessment, "get_llm_client", lambda: pytest.fail("No model call for truncated input"))
+    monkeypatch.setattr(api_server, "_load_atlas_state", lambda: state)
+    monkeypatch.setattr(api_server, "_save_atlas_state", lambda state: None)
+    monkeypatch.setattr(api_server, "_sync_resume_packet", lambda *args, **kwargs: None)
+    monkeypatch.setattr(api_server, "_append_audit_event", lambda *args, **kwargs: None)
+    monkeypatch.setattr(api_server, "_record_submission_on_history", lambda *args, **kwargs: None)
+    monkeypatch.setattr(api_server, "_hydrate_learner_state", lambda *args, **kwargs: None)
+    result = asyncio.run(api_server.atlas_submit({"response": "Python practice example because " * 10}))
+    assert result["status"] == "ok"
+    assert result["result"]["mastery_evidence"] is False
+    assert "18,000-character" in result["result"]["hint"]
+    assert state["lesson_telemetry"]["lesson-1"]["passed_at"] is None
 
 
 def test_atlas_regenerate_route_is_registered():

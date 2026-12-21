@@ -117,6 +117,19 @@ def test_resume_packet_uses_historical_submission_for_previous_lesson(monkeypatc
     assert "Returning to Python Variables." in packet["prior_work_summary"]
 
 
+def test_resume_packet_does_not_describe_coverage_as_a_pass(monkeypatch, tmp_path):
+    notes_file = tmp_path / "notes.json"
+    notes_file.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(api_server, "NOTES_FILE", notes_file)
+    state = {
+        "lesson_id": "l1", "current_lesson": {"title": "Examples"},
+        "last_submission": {"passed": True, "mastery_evidence": False},
+    }
+    summary = api_server._build_resume_packet(state, "l1")["summary"]
+    assert "coverage-only" in summary
+    assert "submission passed" not in summary
+
+
 def test_lesson_notes_rebuilds_resources_without_unrelated_plan_fallback(monkeypatch, tmp_path):
     import asyncio
 
