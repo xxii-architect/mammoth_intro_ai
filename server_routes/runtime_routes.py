@@ -12,6 +12,11 @@ async def auth_guard_middleware(request: Request, call_next):
     token = _extract_bearer_token(request)
     user = _resolve_supabase_user(token) if token else None
 
+    if user is not None and user.get("identity_unavailable"):
+        return JSONResponse({"status": "error", "error": "Account status is unavailable; please retry.", "code": "identity_unavailable"}, status_code=503)
+    if user is not None and user.get("is_anonymous") is True and request.method.upper() != "OPTIONS":
+        return JSONResponse({"status": "error", "error": "Guest access is temporarily paused. Your guest session has not been signed out.", "code": "guest_access_paused"}, status_code=403)
+
     if user is None and _AUTH_REQUIRED and not optional_path:
         return JSONResponse({"status": "error", "error": "Authentication required"}, status_code=401)
 
@@ -2206,7 +2211,7 @@ async def terminal_ws(ws: WebSocket):
     if _AUTH_REQUIRED:
         token = str(ws.query_params.get("access_token") or "").strip()
         user = _resolve_supabase_user(token)
-        if user is None or not user.get("is_admin"):
+        if user is None or user.get("is_anonymous") is True or not user.get("is_admin"):
             await ws.close(code=1008)
             return
     await ws.accept()

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { guestSignInEnabled, signInAsGuest, signInWithEmail, signUpWithEmail } from '../lib/supabase'
+import { signInWithEmail, signUpWithEmail } from '../lib/supabase'
 
 export default function LoginPage() {
   const supportEmail = import.meta.env.VITE_MAMMOTH_SUPPORT_EMAIL || 'hello@truexxiisupply.com'
@@ -40,7 +40,7 @@ export default function LoginPage() {
     }
     if (data?.session) {
       setNotice(betaTester
-        ? 'Beta tester account created. If your email is on the beta tester allowlist, broader safe visibility will unlock after sign-in.'
+        ? 'Beta tester account created. Broader access requires operator approval for your account.'
         : 'Account created successfully.')
     } else {
       setNotice(betaTester
@@ -56,20 +56,6 @@ export default function LoginPage() {
       return
     }
     await handleSignIn(e)
-  }
-
-  const handleGuestSignIn = async () => {
-    setError('')
-    setNotice('')
-    setLoading(true)
-    const { error: authError } = await signInAsGuest()
-    if (authError) {
-      const message = authError.message.includes('Anonymous sign-ins are disabled')
-        ? 'Guest access is not enabled in Supabase for this deployment.'
-        : authError.message
-      setError(message)
-    }
-    setLoading(false)
   }
 
   return (
@@ -269,26 +255,6 @@ export default function LoginPage() {
               )}
             </>
           )}
-
-          {guestSignInEnabled && (
-            <button
-              type="button"
-              disabled={loading}
-              onClick={handleGuestSignIn}
-              style={{
-                padding: '11px',
-                borderRadius: 8,
-                border: '1px solid rgba(255,255,255,0.12)',
-                background: 'rgba(255,255,255,0.04)',
-                color: '#fff',
-                fontWeight: 600,
-                fontSize: '0.84rem',
-                cursor: loading ? 'not-allowed' : 'pointer',
-              }}
-            >
-              Continue as Guest
-            </button>
-          )}
         </form>
 
         <div style={{
@@ -308,7 +274,7 @@ export default function LoginPage() {
               Use the email you were invited with, or create a new tester account here. Each tester signs into their own account, so progress and notes stay separate from the owner and other coworkers.
             </p>
             <p style={{ margin: '0 0 8px' }}>
-              Beta tester sign up can request broader safe visibility, but it only activates when that email is placed on the beta tester allowlist.
+              Beta tester sign up can request broader safe visibility, but access must be approved for your account by the operator.
             </p>
             <p style={{ margin: 0 }}>
               Agent opens on the Pro tier, and the owner keeps Terminal and Settings locked so testing stays safe. If something looks odd, start with Lessons or ATLAS Tutor, then use the Manual page for the fastest testing flow.
@@ -332,9 +298,7 @@ export default function LoginPage() {
         </div>
 
         <p style={{ marginTop: 16, textAlign: 'center', fontSize: '0.7rem', color: 'rgba(255,255,255,0.35)', lineHeight: 1.5 }}>
-          {guestSignInEnabled
-            ? 'Guest access uses Supabase anonymous auth and should be enabled in your Supabase Auth settings for live trial sessions.'
-            : 'Guest access is disabled on this deployment. Sign in with an approved account while hosted access remains under review.'}
+          Guest access is temporarily paused. Sign in with an approved account while hosted access remains under review.
         </p>
 
         <p style={{ marginTop: 24, textAlign: 'center', fontSize: '0.68rem', color: 'rgba(255,255,255,0.25)' }}>

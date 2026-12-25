@@ -818,7 +818,10 @@ async def _require_auth_user(request: Request) -> Optional[Dict[str, Any]]:
     token = _extract_bearer_token(request)
     if not token:
         return None
-    return _resolve_supabase_user(token)
+    user = _resolve_supabase_user(token)
+    if user and (user.get("identity_unavailable") or user.get("is_anonymous") is True):
+        return None
+    return user
 
 
 def _owner_mutation_denied(action: str) -> Dict[str, Any]:
@@ -887,9 +890,16 @@ def _resolve_supabase_user(token: str) -> Optional[Dict[str, Any]]:
         user_email = str(getattr(user, "email", "") or "").strip().lower()
         if not user_id:
             return None
+        fields_set = getattr(user, "model_fields_set", None)
+        if fields_set is None:
+            fields_set = getattr(user, "__fields_set__", None)
+        is_anonymous = getattr(user, "is_anonymous", None)
+        if (fields_set is not None and "is_anonymous" not in fields_set) or not isinstance(is_anonymous, bool):
+            logger.warning("Supabase user response did not establish anonymous account status.")
+            return {"identity_unavailable": True}
         admin_config = _current_admin_config()
         is_admin = user_id in admin_config["user_ids"] or (user_email in admin_config["emails"] if user_email else False)
-        return {"id": user_id, "email": user_email, "is_admin": is_admin}
+        return {"id": user_id, "email": user_email, "is_admin": is_admin, "is_anonymous": is_anonymous}
     except Exception:
         return None
 

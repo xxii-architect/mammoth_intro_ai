@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState } from 'react'
-import { supabase } from './supabase'
+import { signOut, supabase } from './supabase'
 
 const AuthContext = createContext(null)
 
@@ -8,6 +8,18 @@ export function AuthProvider({ children }) {
   const [user,    setUser]    = useState(null)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
+  const [guestSignOutConfirmed, setGuestSignOutConfirmed] = useState(null)
+  const [guestSignOutError, setGuestSignOutError] = useState('')
+
+  const leaveGuestSession = async () => {
+    setGuestSignOutError('')
+    try {
+      const { error: signOutError } = await signOut()
+      if (signOutError) throw signOutError
+    } catch (failure) {
+      setGuestSignOutError('Sign-out failed. Your guest session may still be active; please retry.')
+    }
+  }
 
   useEffect(() => {
     let alive = true
@@ -53,6 +65,18 @@ export function AuthProvider({ children }) {
           <h1>Sign-in check interrupted</h1>
           <p>{error}</p>
           <button type="button" onClick={() => setAttempt(value => value + 1)}>Retry sign-in check</button>
+        </section>
+      ) : user?.is_anonymous === true ? (
+        <section role="alert" style={{ padding: 28, display: 'grid', gap: 14 }}>
+          <h1>Guest access is temporarily paused</h1>
+          <p>Your guest session has not been signed out. Keep it on this device and contact {import.meta.env.VITE_MAMMOTH_SUPPORT_EMAIL || 'hello@truexxiisupply.com'} for help with existing data.</p>
+          <p>Signing out may permanently prevent you from accessing this guest account and its data.</p>
+          <label>
+            <input type="checkbox" checked={guestSignOutConfirmed === user.id} onChange={event => setGuestSignOutConfirmed(event.target.checked ? user.id : null)} />
+            I understand I may lose access to this guest account.
+          </label>
+          <button type="button" disabled={guestSignOutConfirmed !== user.id} onClick={leaveGuestSession}>Sign out of guest session</button>
+          {guestSignOutError && <p role="alert">{guestSignOutError}</p>}
         </section>
       ) : children}
     </AuthContext.Provider>

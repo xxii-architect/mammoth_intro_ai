@@ -1,6 +1,8 @@
 from fastapi.testclient import TestClient
 from datetime import datetime, timezone
 from types import SimpleNamespace
+import pytest
+from starlette.websockets import WebSocketDisconnect
 
 import api_server
 
@@ -15,6 +17,55 @@ def test_auth_guard_blocks_unauthenticated_requests(monkeypatch):
     assert response.status_code == 401
     payload = response.json()
     assert payload["status"] == "error"
+
+
+def test_guest_sessions_are_paused_even_when_supabase_signup_is_enabled(monkeypatch, tmp_path):
+    class Auth:
+        @staticmethod
+        def get_user(token):
+            user = SimpleNamespace(id=token, email="owner@example.com", is_anonymous=token == "guest")
+            return SimpleNamespace(user=user)
+
+    monkeypatch.setattr(api_server, "_AUTH_REQUIRED", True)
+    monkeypatch.setattr(api_server, "MAMMOTH_DIR", tmp_path)
+    monkeypatch.setattr(api_server, "get_supabase", lambda: SimpleNamespace(auth=Auth()))
+    monkeypatch.setattr(api_server, "_current_admin_config", lambda: {"user_ids": set(), "emails": {"owner@example.com"}})
+    client = TestClient(api_server.app)
+
+    for path in ("/api/entitlements", "/api/health"):
+        response = client.get(path, headers={"Authorization": "Bearer guest"})
+        assert response.status_code == 403
+        assert response.json()["code"] == "guest_access_paused"
+    response = client.post("/api/atlas/chat", headers={"Authorization": "Bearer guest"}, json={"message": "Hello"})
+    assert response.status_code == 403
+    assert response.json()["code"] == "guest_access_paused"
+    assert client.get("/api/entitlements", headers={"Authorization": "Bearer permanent"}).status_code == 200
+    assert client.get("/api/entitlements").status_code == 401
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ws/terminal?access_token=guest"):
+            pass
+    with client.websocket_connect("/ws/terminal?access_token=permanent") as websocket:
+        assert "Terminal ready" in websocket.receive_json()["line"]
+
+
+@pytest.mark.parametrize("anonymity", [None, "invalid"])
+def test_missing_or_invalid_supabase_anonymity_status_fails_closed(monkeypatch, anonymity):
+    from supabase_auth.types import User
+
+    # The SDK defaults the field to False even if the server omitted it.
+    fields = {"id": "user-id", "email": "test@example.com"}
+    if anonymity is not None:
+        fields["is_anonymous"] = anonymity
+    user = User.model_construct(**fields)
+    if anonymity is None:
+        assert user.is_anonymous is False
+    monkeypatch.setattr(api_server, "_AUTH_REQUIRED", True)
+    monkeypatch.setattr(api_server, "get_supabase", lambda: SimpleNamespace(
+        auth=SimpleNamespace(get_user=lambda token: SimpleNamespace(user=user)),
+    ))
+    response = TestClient(api_server.app).get("/api/entitlements", headers={"Authorization": "Bearer valid"})
+    assert response.status_code == 503
+    assert response.json()["code"] == "identity_unavailable"
 
 
 def test_free_agent_surfaces_enforced_without_blocking_atlas(monkeypatch, tmp_path):
@@ -187,6 +238,7 @@ def test_supabase_admin_resolution_reads_policy_file(monkeypatch, tmp_path):
             return SimpleNamespace(user=SimpleNamespace(
                 id="c5b0576d-728d-48d8-bfa9-2689d57dddcb",
                 email="truexxiisupply@gmail.com",
+                is_anonymous=False,
             ))
 
     monkeypatch.setattr(api_server, "AUTH_ADMIN_POLICY_FILE", policy_file)
@@ -198,6 +250,7 @@ def test_supabase_admin_resolution_reads_policy_file(monkeypatch, tmp_path):
         "id": "c5b0576d-728d-48d8-bfa9-2689d57dddcb",
         "email": "truexxiisupply@gmail.com",
         "is_admin": True,
+        "is_anonymous": False,
     }
 
 
