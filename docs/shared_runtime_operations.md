@@ -90,10 +90,42 @@ Reservations include estimated input and output allowances; unknown outcomes
 retain their reservations, and reported usage can exceed an estimate. Internal
 provider SDK retries, embeddings, custom paths and invoices are not separately
 covered. It is not a dollar cap. Per-login quotas alone do not prevent repeated
-anonymous signups or control deployment-wide spend. Keep anonymous signups
-disabled in Supabase as well as the guest UI until operator-reviewed
-anti-abuse, provider/tenant spend controls, storage, monitoring and incident
-procedures are in place.
+anonymous signups or control deployment-wide spend.
+
+### Guest signup pause and launch prerequisites
+
+The app does not offer guest signup and the authenticated backend rejects
+Supabase anonymous user sessions, including previously created sessions.
+Changing the old `VITE_ENABLE_GUEST_SIGN_IN` setting does not re-enable guest
+access. Existing guest sessions are not automatically signed out or deleted:
+signing out can lose access to that account and its data. Operators should
+provide support before asking guests to sign out or delete anything.
+
+The backend needs an explicit `is_anonymous` value from Supabase's verified
+`get_user` response. If it is absent or invalid, requests fail closed with
+`identity_unavailable`; verify SDK/Auth compatibility before deployment.
+This only protects Mammoth's API, not direct requests to Supabase or other
+services. In the Supabase Auth dashboard, **disable anonymous sign-ins** now;
+the application cannot change that project setting. Review RLS: anonymous
+users use the `authenticated` role, not the `anon` role. Audit existing guest
+accounts and stored data; Supabase does not automatically delete them. Do not
+perform bulk deletion without an approved retention and erasure process.
+
+Before any future guest launch, independently verify Supabase signup settings,
+CAPTCHA integration and server-side validation, appropriate signup rate limits,
+RLS, abuse monitoring, storage limits and provider/tenant spending controls.
+Test direct Supabase signup attempts and shared-network accessibility, and
+document recovery and retention. Email signups can also be abused; the guest
+pause is not a general bot, fraud, or spending guarantee. See Supabase's
+[anonymous sign-in guidance](https://supabase.com/docs/guides/auth/auth-anonymous).
+
+Aggregate spending controls are deployment-wide guardrails across users and
+accounts, distinct from a per-login token limit. They require a shared,
+atomic admission budget for covered calls, conservative reservations with
+unknown outcomes retained, alerts and an emergency stop, and provider-side
+limits where available. Estimate-based limits are not invoices or a guaranteed
+dollar cap; account for uncovered calls, retries, concurrency and provider
+billing delays. Current tenant limits do not establish a deployment-wide cap.
 
 Agent Workspace and Mammoth Mind start/chat/continuation APIs require Pro,
 developer, admin or explicitly allowlisted beta access; owned run retrieval and

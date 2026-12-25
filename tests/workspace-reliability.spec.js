@@ -304,6 +304,38 @@ test('Free plan shows its enforced limit and remaining covered usage', async ({ 
   expect(errors).toEqual([])
 })
 
+test('Paused guest session is retained until the user explicitly signs out', async ({ page }) => {
+  const errors = await mount(page, 'auth')
+  await expect(page.getByText('Session ready')).toBeVisible()
+  await page.evaluate(() => globalThis.switchWorkspaceAccount('guest', true))
+  await expect(page.getByRole('heading', { name: 'Guest access is temporarily paused' })).toBeVisible()
+  await expect(page.getByText('Your guest session has not been signed out.', { exact: false })).toBeVisible()
+  const signOut = page.getByRole('button', { name: 'Sign out of guest session' })
+  await expect(signOut).toBeDisabled()
+  expect(await page.evaluate(() => globalThis.guestSignOutCalls || 0)).toBe(0)
+  await page.getByRole('checkbox').check()
+  await page.evaluate(() => globalThis.switchWorkspaceAccount('other-guest', true))
+  await expect(signOut).toBeDisabled()
+  await page.getByRole('checkbox').check()
+  await page.evaluate(() => localStorage.setItem('mammoth_chat_task_cards_v1', 'preserve-on-failure'))
+  await page.evaluate(() => { globalThis.guestSignOutFails = true })
+  await signOut.click()
+  await expect(page.getByText('Sign-out failed.', { exact: false })).toBeVisible()
+  expect(await page.evaluate(() => localStorage.getItem('mammoth_chat_task_cards_v1'))).toBe('preserve-on-failure')
+  await page.evaluate(() => { globalThis.guestSignOutFails = false })
+  await signOut.click()
+  await expect(page.getByText('Session ready')).toBeVisible()
+  expect(await page.evaluate(() => globalThis.guestSignOutCalls)).toBe(2)
+  expect(errors).toEqual([])
+})
+
+test('Login does not offer a guest signup during the pause', async ({ page }) => {
+  const errors = await mount(page, 'pages/LoginPage')
+  await expect(page.getByText('Guest access is temporarily paused.', { exact: false })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Continue as Guest' })).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
 async function mount(page, component, payloads = {}, { authFailure = false, stalledAuth = false, savedTheme = '', repo = '', runOverride = null, trustProps = {} } = {}) {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
@@ -340,7 +372,13 @@ async function mount(page, component, payloads = {}, { authFailure = false, stal
     }
     supabase.auth.onAuthStateChange = callback => {
       callback('INITIAL_SESSION', null)
-      globalThis.switchWorkspaceAccount = id => callback('SIGNED_IN', { access_token: 'test-only', user: { id } })
+      globalThis.switchWorkspaceAccount = (id, isGuest = false) => callback('SIGNED_IN', { access_token: 'test-only', user: { id, is_anonymous: isGuest } })
+      supabase.auth.signOut = async () => {
+        globalThis.guestSignOutCalls = (globalThis.guestSignOutCalls || 0) + 1
+        if (globalThis.guestSignOutFails) return { error: new Error('test sign-out failure') }
+        callback('SIGNED_OUT', null)
+        return { error: null }
+      }
       return { data: { subscription: { unsubscribe() {} } } }
     }
     const { default: React } = await import('/node_modules/.vite/deps/react.js')
