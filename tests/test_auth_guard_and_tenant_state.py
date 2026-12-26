@@ -68,6 +68,35 @@ def test_missing_or_invalid_supabase_anonymity_status_fails_closed(monkeypatch, 
     assert response.json()["code"] == "identity_unavailable"
 
 
+@pytest.mark.parametrize("anonymity,expected", [(False, 200), (True, 403), (None, 503)])
+def test_guest_guard_with_real_supabase_sdk_response_parsing(monkeypatch, tmp_path, anonymity, expected):
+    import httpx
+    from supabase_auth import SyncGoTrueClient
+
+    requests = []
+    user = {
+        "id": "fixture-user", "aud": "authenticated", "app_metadata": {}, "user_metadata": {},
+        "created_at": "2026-01-01T00:00:00Z", "email": "fixture@example.test",
+    }
+    if anonymity is not None:
+        user["is_anonymous"] = anonymity
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(200, json=user)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as http:
+        auth = SyncGoTrueClient(url="https://fixture.invalid/auth/v1", http_client=http,
+                                auto_refresh_token=False, persist_session=False)
+        monkeypatch.setattr(api_server, "_AUTH_REQUIRED", True)
+        monkeypatch.setattr(api_server, "MAMMOTH_DIR", tmp_path)
+        monkeypatch.setattr(api_server, "get_supabase", lambda: SimpleNamespace(auth=auth))
+        monkeypatch.setattr(api_server, "_load_atlas_state", lambda: {"tier": "explorer"})
+        response = TestClient(api_server.app).get("/api/entitlements", headers={"Authorization": "Bearer fixture"})
+    assert response.status_code == expected
+    assert requests and requests[0].url.path.endswith("/user")
+
+
 def test_free_agent_surfaces_enforced_without_blocking_atlas(monkeypatch, tmp_path):
     monkeypatch.setattr(api_server, "_AUTH_REQUIRED", True)
     monkeypatch.setattr(api_server, "MAMMOTH_DIR", tmp_path)

@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -64,6 +65,7 @@ def test_process_exit_releases_run_lease_and_cancellation_is_durable(tmp_path):
     run = AgentRun(AgentRun.new_id(), "alice", "hello")
     store.save(run)
     code = """
+import os
 import sys
 from pathlib import Path
 from mammoth_os.agent_loop import RunStore
@@ -72,6 +74,8 @@ run = store.get(sys.argv[2], 'alice')
 lease = store.reserve(run)
 print('leased', flush=True)
 input()
+# Exit the lock holder abruptly, including when a Windows venv uses a launcher.
+os._exit(23)
 """
     child = subprocess.Popen([sys.executable, "-c", code, str(tmp_path), run.id],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -79,10 +83,12 @@ input()
         assert child.stdout.readline().strip() == "leased"
         with pytest.raises(ValueError, match="active"):
             RunStore(tmp_path).reserve(run)
+        child.stdin.write("\n")
+        child.stdin.flush()
+        assert child.wait(timeout=10) == 23
     finally:
-        child.terminate()
-        child.wait(timeout=10)
         child.stdin.close()
+        child.wait(timeout=10)
         child.stdout.close()
     lease = RunStore(tmp_path).reserve(run)
     lease.close()
@@ -222,6 +228,34 @@ def test_direct_standard_adapter_generation_is_metered_once(monkeypatch, tmp_pat
     asyncio.run(work())
     assert len(calls) == ledger.snapshot()["attempts"] == 4
     assert ledger.snapshot()["reported_tokens"] == 40
+
+
+def test_luna_output_limit_and_reported_usage_reach_the_private_ledger(tmp_path):
+    from mammoth_os.openai_adapter import OpenAIAdapter
+
+    calls = []
+    adapter = OpenAIAdapter({"model": "gpt-6-luna", "api_key": "fixture"})
+    adapter._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+        create=lambda **kwargs: calls.append(kwargs) or SimpleNamespace(
+            model="gpt-6-luna", choices=[SimpleNamespace(
+                message=SimpleNamespace(content="answer"), finish_reason="stop",
+            )], usage=SimpleNamespace(prompt_tokens=5, completion_tokens=7, total_tokens=12),
+        ),
+    )))
+    ledger = RuntimeLedger(tmp_path / "usage.sqlite3")
+
+    async def work():
+        with ledger_context(ledger):
+            assert (await complete(adapter, "hello", max_tokens=123)).text == "answer"
+            ledger.set_limit(0)
+            with pytest.raises(RuntimeLimitReached):
+                await complete(adapter, "blocked", max_tokens=123)
+
+    asyncio.run(work())
+    assert len(calls) == 1
+    assert calls[0]["max_completion_tokens"] == 123
+    assert ledger.snapshot()["attempts"] == 1
+    assert ledger.snapshot()["reported_tokens"] == 12
 
 
 def test_killed_model_worker_retains_checkpoint_and_never_auto_replays(monkeypatch, tmp_path):

@@ -1,5 +1,10 @@
 import asyncio
+import importlib.util
 import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+from types import ModuleType
 import urllib.error
 
 import pytest
@@ -68,6 +73,44 @@ def test_get_llm_client_uses_repo_env_for_openai(monkeypatch):
     assert isinstance(client, FallbackAdapter)
     assert client.primary.__class__.__name__ == "OpenAIAdapter"
     assert getattr(client.primary, "model", "") == "gpt-4o-mini"
+
+
+def test_legacy_cli_openai_calls_respect_configured_candidate(monkeypatch):
+    import dotenv
+    import openai
+    import supabase
+
+    calls = []
+    response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="ready"))])
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+        create=lambda **kwargs: calls.append(kwargs) or response,
+    )))
+    query = SimpleNamespace()
+    query.select = lambda *_args: query
+    query.limit = lambda *_args: query
+    query.execute = lambda: SimpleNamespace(data=[])
+    rich = ModuleType("rich")
+    rich_console = ModuleType("rich.console")
+    rich_text = ModuleType("rich.text")
+    rich_console.Console = lambda: SimpleNamespace(print=lambda *_args, **_kwargs: None)
+    rich_text.Text = lambda text, **_kwargs: text
+    monkeypatch.setitem(sys.modules, "rich", rich)
+    monkeypatch.setitem(sys.modules, "rich.console", rich_console)
+    monkeypatch.setitem(sys.modules, "rich.text", rich_text)
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda: False)
+    monkeypatch.setattr(openai, "OpenAI", lambda **_kwargs: client)
+    monkeypatch.setattr(supabase, "create_client", lambda *_args: SimpleNamespace(table=lambda *_args: query))
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-6-luna")
+    monkeypatch.setenv("SUPABASE_URL", "https://fixture.invalid")
+    monkeypatch.setenv("SUPABASE_ANON_KEY", "fixture")
+    spec = importlib.util.spec_from_file_location("mammoth_legacy_cli_fixture", Path(__file__).parents[1] / "main.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "load_agents", lambda: {})
+    assert module.health_check()["openai"] == "OK"
+    module.warmup_engine("fixture system")
+    assert [call["model"] for call in calls] == ["gpt-6-luna", "gpt-6-luna"]
 
 
 def test_ollama_adapter_falls_back_to_generate_when_chat_404(monkeypatch):
