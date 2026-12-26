@@ -104,6 +104,18 @@ provide support before asking guests to sign out or delete anything.
 The backend needs an explicit `is_anonymous` value from Supabase's verified
 `get_user` response. If it is absent or invalid, requests fail closed with
 `identity_unavailable`; verify SDK/Auth compatibility before deployment.
+For staging acceptance, run this candidate backend against the explicitly
+identified staging project and use an existing non-anonymous staging test
+account to sign in and request `/api/entitlements` with authentication required.
+Verify the request succeeds; the guard rejects an anonymous user or a response
+without a verified `is_anonymous` value. Never share tokens or credentials.
+Also exercise the paused-guest response with a safely provisioned existing
+guest only if one is available. Do not enable anonymous signup or create guest
+accounts merely for this check. A reachable Auth endpoint or fixture tests
+alone do not establish this hosted compatibility. On 2026-12-25, the operator
+reported a successful signed-in staging request and owner access against the
+local candidate backend; existing-guest rejection and new Supabase key formats
+were not verified by that check.
 This only protects Mammoth's API, not direct requests to Supabase or other
 services. In the Supabase Auth dashboard, **disable anonymous sign-ins** now;
 the application cannot change that project setting. Review RLS: anonymous

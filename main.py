@@ -150,7 +150,7 @@ def health_check() -> Dict[str, str]:
     else:
         try:
             openai_client.chat.completions.create(
-                model="gpt-4o-mini",
+                model=os.getenv("OPENAI_MODEL") or "gpt-4o-mini",
                 messages=[{"role": "user", "content": "ping"}],
             )
             results["openai"] = "OK"
@@ -465,7 +465,7 @@ def warmup_engine(system_prompt: str) -> None:
     console.print(Text("\n🦣 MammothOS starting up...\n", style="bold cyan"))
     try:
         warmup = openai_client.chat.completions.create(
-            model="gpt-4o-mini",
+            model=os.getenv("OPENAI_MODEL") or "gpt-4o-mini",
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": "Confirm you are online in one sentence."},

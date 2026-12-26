@@ -56,9 +56,11 @@ class OpenAIAdapter:
         official_deepseek = bool(self.base_url and self.base_url.rstrip("/") in {
             "https://api.deepseek.com", "https://api.deepseek.com/v1",
         })
+        luna = official_openai and self.model == "gpt-6-luna"
         known_openai = (
             official_openai
             and self.model in {
+                "gpt-6-luna",
                 "gpt-4o", "gpt-4o-2024-08-06", "gpt-4o-2024-11-20",
                 "gpt-4o-mini", "gpt-4o-mini-2024-07-18",
                 "gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano",
@@ -72,7 +74,7 @@ class OpenAIAdapter:
             }
             decision_protocol = "json_schema"
         elif decision_json and (
-            (official_openai and self.model.startswith(("gpt-4o", "gpt-4.1")))
+            (official_openai and (luna or self.model.startswith(("gpt-4o", "gpt-4.1"))))
             or (official_deepseek and self.model in {"deepseek-chat", "deepseek-flash"})
         ):
             kwargs["response_format"] = {"type": "json_object"}
@@ -101,9 +103,13 @@ class OpenAIAdapter:
             })
 
         params: Dict[str, Any] = {"model": self.model, "messages": _messages}
-        for key in ("temperature", "max_tokens", "response_format"):
+        for key in ("temperature", "response_format"):
             if key in kwargs:
                 params[key] = kwargs[key]
+        if "max_tokens" in kwargs:
+            params["max_completion_tokens" if luna else "max_tokens"] = kwargs["max_tokens"]
+        if luna:
+            params["reasoning_effort"] = "none"
         return params, decision_protocol
 
     async def generate_completion(self, prompt: str, **kwargs) -> Completion:

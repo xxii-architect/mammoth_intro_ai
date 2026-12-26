@@ -32,6 +32,7 @@ def test_known_openai_counts_text_but_bounds_schema_and_protocol_envelope(monkey
 
 @pytest.mark.parametrize("config", [
     {"model": "unrecognized"},
+    {"model": "gpt-6-luna"},
     {"model": "gpt-4o-mini", "base_url": "https://proxy.invalid/v1"},
     {"model": "deepseek-chat", "base_url": "https://api.deepseek.com/v1"},
 ])

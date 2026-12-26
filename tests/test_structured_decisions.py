@@ -154,6 +154,9 @@ def test_openai_strict_schema_is_used_and_ordinary_generate_is_unchanged():
 
 @pytest.mark.parametrize("model,base,enabled,expected", [
     ("gpt-4.1-mini", None, True, "json_schema"),
+    ("gpt-6-luna", None, True, "json_schema"),
+    ("gpt-6-luna", None, False, "json_object"),
+    ("gpt-6-luna", "https://custom.example/v1", True, "text"),
     ("gpt-4o-mini", None, False, "json_object"),
     ("deepseek-chat", "https://api.deepseek.com/v1", True, "json_object"),
     ("gpt-4o-mini", "https://custom.example/v1", True, "text"),
@@ -165,6 +168,67 @@ def test_capability_selection_is_conservative(model, base, enabled, expected):
     result = asyncio.run(adapter.generate_completion("JSON", decision_json=True, decision_schema=decision_schema([])))
     assert result.decision_protocol == expected
     assert calls[0].get("response_format", {}).get("type", "text") == expected
+
+
+def test_luna_uses_supported_budget_and_preserves_ordinary_output():
+    adapter, calls = cloud("gpt-6-luna", responses=[envelope(), "Ordinary answer"])
+    result = asyncio.run(adapter.generate_completion(
+        "JSON", decision_json=True, decision_schema=decision_schema(["read"]),
+        system_prompt="Follow the task", temperature=0.2, max_tokens=123,
+    ))
+    assert result.decision_protocol == "json_schema"
+    assert calls[0]["reasoning_effort"] == "none"
+    assert calls[0]["temperature"] == 0.2
+    assert calls[0]["max_completion_tokens"] == 123
+    assert "max_tokens" not in calls[0]
+    assert asyncio.run(adapter.generate("hello", max_tokens=42)) == "Ordinary answer"
+    assert calls[1]["max_completion_tokens"] == 42
+    assert "response_format" not in calls[1]
+
+
+def test_luna_payload_serializes_through_the_installed_openai_sdk():
+    import httpx
+    from openai import OpenAI
+
+    sent = []
+
+    def handle(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "id": "fixture", "object": "chat.completion", "created": 1, "model": "gpt-6-luna",
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": envelope()}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as http:
+        adapter = OpenAIAdapter({"model": "gpt-6-luna", "api_key": "fixture"})
+        adapter._client = OpenAI(api_key="fixture", http_client=http, max_retries=0)
+        result = asyncio.run(adapter.generate_completion(
+            "JSON", decision_json=True, decision_schema=decision_schema([]), max_tokens=128,
+        ))
+    assert result.decision_protocol == "json_schema"
+    assert result.usage["total_tokens"] == 15
+    assert sent[0]["reasoning_effort"] == "none"
+    assert sent[0]["max_completion_tokens"] == 128
+    assert sent[0]["response_format"]["type"] == "json_schema"
+    assert "max_tokens" not in sent[0]
+
+
+def test_luna_schema_decision_still_requires_tool_approval(tmp_path):
+    adapter, calls = cloud("gpt-6-luna", responses=[
+        envelope("tool", "execute", '{"query":"x"}', None), envelope(final="Done."),
+    ])
+    agent, invoked = runner(tmp_path, adapter)
+    run = AgentRun(id=AgentRun.new_id(), user_id="u", message="Execute")
+    ctx = ToolContext(user_id="u")
+    events = collect(agent.start(run, ctx))
+    assert events[-1].type == "run.awaiting_approval"
+    assert invoked == []
+    assert calls[0]["reasoning_effort"] == "none"
+    assert calls[0]["response_format"]["type"] == "json_schema"
+    collect(agent.resume(run, ctx, approval_id=run.pending_approval["id"], approved=True))
+    assert invoked == [{"query": "x"}]
 
 
 def test_structured_tool_uses_registry_and_retains_approval(tmp_path):
@@ -221,12 +285,13 @@ def test_structured_finalization_requests_plain_prose(tmp_path):
     assert [call["decision_protocol"] for call in run.diagnostics] == ["json_schema", "text"]
 
 
-def test_outage_fallback_selects_protocol_for_actual_provider(tmp_path):
+@pytest.mark.parametrize("model", ["gpt-4o-mini", "gpt-6-luna"])
+def test_outage_fallback_selects_protocol_for_actual_provider(tmp_path, model):
     class Down:
         async def generate_completion(self, *args, **kwargs):
             raise RuntimeError("insufficient_quota")
 
-    adapter, _ = cloud()
+    adapter, _ = cloud(model=model)
     chain = FallbackAdapter(Down(), adapter, primary_name="deepseek", fallback_name="openai")
     agent, _ = runner(tmp_path, chain)
     run = AgentRun(id=AgentRun.new_id(), user_id="u", message="hi")
@@ -234,6 +299,33 @@ def test_outage_fallback_selects_protocol_for_actual_provider(tmp_path):
     assert events[-1].type == "run.completed"
     assert run.diagnostics[0]["decision_protocol"] == "json_schema"
     assert run.provider == "openai"
+
+
+def test_unavailable_luna_falls_back_to_deepseek_without_luna_parameters(tmp_path):
+    class ModelNotFound(Exception):
+        code = "model_not_found"
+
+    luna, _ = cloud(model="gpt-6-luna")
+    luna_calls = []
+
+    def unavailable(**kwargs):
+        luna_calls.append(kwargs)
+        raise ModelNotFound("model unavailable")
+
+    luna._client.chat.completions.create = unavailable
+    fallback, fallback_calls = cloud(model="deepseek-chat", base_url="https://api.deepseek.com/v1",
+                                     responses=['{"final":"Fallback answer"}'])
+    chain = FallbackAdapter(luna, fallback, primary_name="openai", fallback_name="deepseek")
+    agent, _ = runner(tmp_path, chain)
+    run = AgentRun(id=AgentRun.new_id(), user_id="u", message="hi")
+    events = collect(agent.start(run, ToolContext(user_id="u")))
+    assert events[-1].type == "run.completed"
+    assert run.reply == "Fallback answer"
+    assert luna_calls[0]["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in fallback_calls[0]
+    assert "max_completion_tokens" not in fallback_calls[0]
+    assert run.provider == "deepseek"
+    assert run.diagnostics[0]["decision_protocol"] == "json_object"
 
 
 def test_schema_provider_error_is_explicit_not_silently_downgraded(tmp_path):

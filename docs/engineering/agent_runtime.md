@@ -86,7 +86,7 @@ Ollama. The runtime can fall back on an explicit provider error code
 the requested model is unavailable, not necessarily retired, and does not
 guarantee that a provider or useful fallback will be available.
 
-`gpt-6-luna` is the candidate, not an installed or validated migration.
+`gpt-6-luna` is an opt-in candidate, not a validated production migration.
 OpenAI's [model page](https://developers.openai.com/api/docs/models/gpt-6-luna)
 lists standard short-context input/output pricing of $0.10/$0.50 per million
 tokens, versus $0.15/$0.60 for
@@ -95,18 +95,49 @@ Cached-input, long-context, reasoning usage and total cost per successful task
 differ; these rates do not guarantee lower bills. Availability depends on the
 operator's actual project and service tier.
 
-Before any switch: verify project access and settings; adapt and test request
-parameters and structured decisions; exercise provider fallback, JSON and
-tool workflows, token admission, usage accounting, and legacy entry points;
-then compare representative outputs, latency and actual usage under a
-separately approved paid evaluation. The adapter currently sends
-`temperature` and `max_tokens`, and its strict decision-schema allowlist and
-tokenizer admission list cover older models. OpenAI's
+The official OpenAI adapter recognizes the exact `gpt-6-luna` model ID when
+explicitly configured: it sends `reasoning_effort="none"`, translates the
+existing output allowance to `max_completion_tokens`, and supports strict
+decision schemas. The `none` setting preserves the existing temperature
+behavior, but does not exercise Luna's reasoning modes. The legacy `main.py`
+OpenAI calls now respect `OPENAI_MODEL`, but their health check and warmup use
+the provider's default reasoning setting rather than the adapter's `none`.
+Custom OpenAI-compatible endpoints do not inherit these model-specific
+assumptions. Luna input admission remains the explicitly labeled UTF-8 byte
+bound, not a verified tokenizer. The installed OpenAI SDK must support
+`reasoning_effort` and `max_completion_tokens`.
+
+Before any production switch: verify project access and settings, then compare
+representative outputs, latency, actual usage and cost under a separately
+approved paid evaluation. Fixture tests cover request shape, schema decisions,
+fallback and admission, but do not establish live model compatibility or
+quality. OpenAI's
 [migration guidance](https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra#migration-quickstart)
 states that reasoning modes other than `none` do not support `temperature`,
 and Chat Completions function calling for Luna requires
 `reasoning_effort="none"`. Merely setting `OPENAI_MODEL` is not a verified
-migration. No model default or provider routing was changed by this assessment.
+migration. Existing defaults, provider routing and deployed configuration
+remain unchanged.
+
+On 2026-12-25, a bounded live smoke comparison used the configured OpenAI
+credential, the official endpoint and SDK 2.43.0. It sent three synthetic tasks
+to each model with retries disabled and a 120-token output cap per call.
+The Luna adapter used `reasoning_effort="none"`; the old model used its normal
+settings. Both completed a JSON-mode arithmetic check and a short teaching
+example. Luna returned the requested single expression in the coding check;
+the old model returned a code-fenced assignment instead. These simple checks
+are not a representative quality evaluation.
+
+| Model | Input tokens | Output tokens | Observed call times |
+| --- | ---: | ---: | --- |
+| `gpt-6-luna` | 80 | 64 | 1.78-2.88 seconds |
+| `gpt-4o-mini` | 83 | 103 | 0.73-2.63 seconds |
+
+Using the published standard uncached text rates, the six calls estimate
+$0.000114 in total, not a verified invoice. This confirms live access for the
+credential used and these limited request shapes, not production access,
+strict-schema/tool behavior, broader quality, latency or cost per successful
+task. A representative evaluation is still required before switching defaults.
 
 Reply ratings are scoped to the signed-in user's stored conversation. The
 backend derives excerpts rather than trusting client-supplied text; aggregates
