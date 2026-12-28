@@ -6,6 +6,38 @@ from pathlib import Path
 import pytest
 
 
+@pytest.mark.parametrize(("public_key", "legacy_key", "secret_key", "allowed"), [
+    ("sb_publishable_fixture", "", "", True),
+    ("", "legacy-fixture", "", True),
+    ("sb_secret_fixture", "", "", False),
+    ("sb_publishable_fixture", "sb_secret_fixture", "", False),
+    ("sb_publishable_fixture", "", "sb_secret_fixture", False),
+    ("", "", "", False),
+])
+def test_frontend_deploy_validates_new_and_legacy_keys(public_key, legacy_key, secret_key, allowed):
+    root = Path(__file__).parents[1]
+    ui = root / "ui" / "mad-architecht-command-center"
+    node = shutil.which("node")
+    if not node or not (ui / "node_modules" / "vite").exists():
+        pytest.skip("Node and the existing UI dependencies are required")
+    script = (root / "scripts" / "deploy-droplet.sh").read_text(encoding="utf-8")
+    validate = script.split("node --input-type=module -e '\n", 1)[1].split("\n'\nnpm run build", 1)[0]
+    result = subprocess.run(
+        [node, "--input-type=module", "-e", validate], cwd=ui,
+        env={
+            **os.environ,
+            "VITE_SUPABASE_URL": "https://fixture.invalid",
+            "VITE_SUPABASE_PUBLISHABLE_KEY": public_key,
+            "VITE_SUPABASE_ANON_KEY": legacy_key,
+            "VITE_SUPABASE_SECRET_KEY": secret_key,
+            "VITE_SUPABASE_SERVICE_ROLE_KEY": "",
+        },
+        capture_output=True, text=True, timeout=15,
+    )
+    assert (result.returncode == 0) is allowed
+    assert "sb_secret_fixture" not in result.stdout + result.stderr
+
+
 def test_frontend_publish_retains_previous_chunks_and_replaces_entry_last(tmp_path):
     bash = shutil.which("bash")
     if os.name == "nt":

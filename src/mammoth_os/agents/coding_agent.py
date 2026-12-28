@@ -18,6 +18,7 @@ from mammoth_os.coding_quality import (
 from mammoth_os.llm_client import extract_code_from_text, get_llm_client  # type: ignore
 from mammoth_os.llm_completion import complete
 from mammoth_os.research_quality import strip_reasoning
+from mammoth_os.supabase_client import get_supabase_rest_key, supabase_rest_headers
 
 logger = logging.getLogger("mammoth.agents.coding")
 
@@ -647,11 +648,7 @@ class CodingAgent(BaseAgent):
     def _write_ai_session(self, prompt: str, response: Any, context: Dict[str, Any], ok: bool) -> None:
         """Best-effort write of code-generation sessions to mammoth.ai_sessions."""
         supabase_url = os.environ.get("SUPABASE_URL", "").strip()
-        supabase_key = (
-            os.environ.get("SUPABASE_ANON_KEY", "").strip()
-            or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
-            or os.environ.get("SUPABASE_KEY", "").strip()
-        )
+        supabase_key = (get_supabase_rest_key() or "").strip()
         if not supabase_url or not supabase_key:
             return
 
@@ -679,8 +676,7 @@ class CodingAgent(BaseAgent):
             url,
             data=json.dumps(payload).encode("utf-8"),
             headers={
-                "apikey": supabase_key,
-                "Authorization": f"Bearer {supabase_key}",
+                **supabase_rest_headers(supabase_key),
                 "Content-Type": "application/json",
                 "Accept": "application/json",
                 "Accept-Profile": "mammoth",

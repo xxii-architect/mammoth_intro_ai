@@ -8,6 +8,7 @@ from typing import Dict, Any, Optional, List
 from .base_agent import BaseAgent
 from mammoth_os.agents.coding_agent import CodingAgent
 from mammoth_os.rag_retrieval import get_retriever
+from mammoth_os.supabase_client import get_supabase_key
 from .tutor_agent_v2_upgrade import (
     _extract_difficulty_hint,
     _safe_retrieve_context,
@@ -41,13 +42,8 @@ class TutorAgent(BaseAgent):
         self.progress_file = os.path.join(self.storage_path, 'progress.json')
 
         # Optional Supabase persistence (disabled by default).
-        # Accepts SUPABASE_KEY or the standard SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY.
         self.supabase_url = os.environ.get('SUPABASE_URL')
-        self.supabase_key = (
-            os.environ.get('SUPABASE_SERVICE_ROLE_KEY')  # preferred — bypasses RLS
-            or os.environ.get('SUPABASE_KEY')
-            or os.environ.get('SUPABASE_ANON_KEY')
-        )
+        self.supabase_key = get_supabase_key()
         self.supabase = None
         if self.supabase_url and self.supabase_key:
             try:

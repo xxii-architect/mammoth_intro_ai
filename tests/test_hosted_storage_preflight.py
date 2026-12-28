@@ -14,7 +14,7 @@ def test_hosted_storage_preflight_reports_presence_not_values(tmp_path, monkeypa
     root = tmp_path / "app"
     root.mkdir()
     root.joinpath(".env").write_text(
-        "DATABASE_URL=private-fixture-dsn\nSUPABASE_SERVICE_ROLE_KEY=private-fixture-key\n"
+        "DATABASE_URL=private-fixture-dsn\nSUPABASE_SECRET_KEY=private-fixture-key\n"
         "MAMMOTH_RUN_BACKEND=unexpected-fixture\nMAMMOTH_REPLICA_COUNT=not-numeric\n", encoding="utf-8",
     )
     process = tmp_path / "proc" / "42"
@@ -48,6 +48,7 @@ def test_hosted_storage_preflight_reports_presence_not_values(tmp_path, monkeypa
     assert report["writes_performed"] is False
     assert report["migration_access"] == "database_connection_configured"
     assert report["credential_presence"]["DATABASE_URL"] is True
+    assert report["credential_presence"]["SUPABASE_SECRET_KEY"] is True
     assert report["credential_presence"]["MAMMOTH_POSTGRES_DSN"] is False
     assert report["configured_backends"]["MAMMOTH_RUN_BACKEND"] == "postgres"
     assert report["configured_backends"]["MAMMOTH_GENERATED_ARTIFACT_BACKEND"] == "local"

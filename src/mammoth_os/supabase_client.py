@@ -9,6 +9,33 @@ _supabase: Optional[Any] = None
 # CLIENT ACCESSORS
 # ---------------------------------------------------------
 
+def _configured_key(name: str) -> Optional[str]:
+    return os.getenv(name, "").strip() or None
+
+
+def get_supabase_service_key() -> Optional[str]:
+    return _configured_key("SUPABASE_SECRET_KEY") or _configured_key("SUPABASE_SERVICE_ROLE_KEY")
+
+
+def get_supabase_public_key() -> Optional[str]:
+    return _configured_key("SUPABASE_PUBLISHABLE_KEY") or _configured_key("SUPABASE_ANON_KEY")
+
+
+def get_supabase_key() -> Optional[str]:
+    return get_supabase_service_key() or _configured_key("SUPABASE_KEY") or get_supabase_public_key()
+
+
+def get_supabase_rest_key() -> Optional[str]:
+    return get_supabase_public_key() or get_supabase_service_key() or _configured_key("SUPABASE_KEY")
+
+
+def supabase_rest_headers(key: str) -> Dict[str, str]:
+    headers = {"apikey": key}
+    if not key.startswith(("sb_publishable_", "sb_secret_")):
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
+
+
 def get_supabase() -> Optional[Any]:
     """
     Lazily create and return a Supabase client instance.
@@ -20,7 +47,7 @@ def get_supabase() -> Optional[Any]:
         return _supabase
 
     url = os.getenv("SUPABASE_URL")
-    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY") or os.getenv("SUPABASE_ANON_KEY")
+    key = get_supabase_key()
 
     # CLI mode or missing env vars → return None safely
     if not url or not key:
@@ -45,7 +72,7 @@ def require_supabase() -> Any:
     if client is None:
         raise RuntimeError(
             "Supabase client not configured. "
-            "Set SUPABASE_URL and SUPABASE_KEY."
+            "Set SUPABASE_URL and a Supabase API key."
         )
     return client
 

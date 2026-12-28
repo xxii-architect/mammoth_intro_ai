@@ -1,9 +1,14 @@
 import { createClient } from '@supabase/supabase-js'
+import { resolveSupabasePublicKey } from './supabaseConfig'
 
 const url     = import.meta.env.VITE_SUPABASE_URL      || ''
-const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
+const publicKey = resolveSupabasePublicKey(
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || '',
+  import.meta.env.VITE_SUPABASE_ANON_KEY || '',
+)
 
-export const supabase = createClient(url, anonKey, {
+export const supabaseConfigured = Boolean(url && publicKey)
+export const supabase = createClient(url, publicKey, {
   auth: {
     persistSession:     true,
     autoRefreshToken:   true,

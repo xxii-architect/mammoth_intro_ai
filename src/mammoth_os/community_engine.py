@@ -6,11 +6,12 @@ from rich.console import Console
 from rich.table import Table
 import os
 from dotenv import load_dotenv
+from .supabase_client import get_supabase_service_key
 
 load_dotenv()
 
 url = os.getenv("SUPABASE_URL")
-key = os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+key = get_supabase_service_key()
 
 supabase: Client = create_client(url, key)  # type: ignore
 console = Console()

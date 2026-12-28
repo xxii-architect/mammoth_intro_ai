@@ -8,7 +8,7 @@ import {
 
 import { useAuth, useIsAdminHost } from './lib/authContext'
 import RenderBoundary from './components/RenderBoundary'
-import { signOut } from './lib/supabase'
+import { signOut, supabaseConfigured } from './lib/supabase'
 import useIsMobile from './lib/useIsMobile'
 import { api } from './api/client'
 import RuntimeStatusBanner from './components/RuntimeStatusBanner'
@@ -792,7 +792,6 @@ export default function App() {
   const [welcomeDone, setWelcomeDone] = useState(false)
   const { session, user, loading, isGuest } = useAuth()
   const isAdminHost = useIsAdminHost()
-  const supabaseConfigured = Boolean(import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY)
   const userEmail = String(user?.email || '').trim().toLowerCase()
   const fallbackAdminFromEmail = userEmail ? FRONTEND_ADMIN_EMAILS.has(userEmail) : false
   const fallbackOwnerFromEmail = userEmail ? FRONTEND_OWNER_EMAILS.has(userEmail) : false

@@ -116,6 +116,7 @@ alone do not establish this hosted compatibility. On 2026-12-25, the operator
 reported a successful signed-in staging request and owner access against the
 local candidate backend; existing-guest rejection and new Supabase key formats
 were not verified by that check.
+
 This only protects Mammoth's API, not direct requests to Supabase or other
 services. In the Supabase Auth dashboard, **disable anonymous sign-ins** now;
 the application cannot change that project setting. Review RLS: anonymous
@@ -130,6 +131,40 @@ Test direct Supabase signup attempts and shared-network accessibility, and
 document recovery and retention. Email signups can also be abused; the guest
 pause is not a general bot, fraud, or spending guarantee. See Supabase's
 [anonymous sign-in guidance](https://supabase.com/docs/guides/auth/auth-anonymous).
+
+### Supabase API key migration
+
+Supabase is retiring legacy `anon` and `service_role` keys in early 2027. The
+backend requires `supabase>=2.31,<3`, installed in the actual service Python
+environment. New installations can use `SUPABASE_PUBLISHABLE_KEY` for public
+access and `SUPABASE_SECRET_KEY` for server-only privileged operations. Existing
+`SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` and `SUPABASE_KEY` remain
+supported, including new-format values in the old variables. Backend client
+selection prefers the new secret key, legacy service-role key, generic key, new
+publishable key, then legacy anon key. Service-only RPCs require an explicitly
+configured secret/service-role variable; a public or generic key alone does not
+enable them. Legacy CLI agents keep their existing public-first REST selection.
+
+The browser uses `VITE_SUPABASE_PUBLISHABLE_KEY`, falling back to
+`VITE_SUPABASE_ANON_KEY`. Never put a secret or service-role key in any `VITE_`
+variable. The deployment preflight rejects new-format secret keys in either
+public-key setting and refuses explicitly named frontend secret settings; this
+is a guard, not a substitute for protecting the deployment environment.
+
+Migrate one environment at a time: identify the project and its real backend
+Python, upgrade its SDK, configure the corresponding new keys in the private
+server environment and public frontend build, then restart/rebuild only that
+environment. In staging, verify normal login, the fail-closed guest guard and
+user/tenant isolation; separately exercise reviewed service-only RPCs with a
+staging secret key and disposable staging records. A successful public sign-in
+does not verify privileged access or RLS isolation. Recheck all workers,
+scripts, integrations and retained builds before retiring legacy credentials.
+The standalone `atlas_ingest.py`, `.mammoth/check_supabase.py`, and
+`backend/notes_api.py` and `backend/notes_service.py` tools still use legacy
+environment-variable names; inventory and update or separately configure any
+that are actually deployed before removing those names.
+Do not disable old keys or change production until the migration is verified.
+See [Supabase's migration guide](https://supabase.com/docs/guides/getting-started/migrating-to-new-api-keys).
 
 Aggregate spending controls are deployment-wide guardrails across users and
 accounts, distinct from a per-login token limit. They require a shared,
@@ -251,7 +286,8 @@ Defaults remain local. No production migration is automatic.
    deployment procedure, then the additive `supabase_runtime_state.sql` and
    `supabase_tenant_admission.sql`. The new operational tables/RPCs deny direct
    `anon`/`authenticated` access. They do not duplicate product tables.
-3. Configure `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` on the backend only.
+3. Configure `SUPABASE_URL` and `SUPABASE_SECRET_KEY` on the backend only.
+   The legacy `SUPABASE_SERVICE_ROLE_KEY` remains supported during migration.
    Never send the service key to a browser or SDK. Select a distinct
    alphanumeric/hyphen/underscore `MAMMOTH_STATE_NAMESPACE` per deployment.
 4. For each reviewed generic record, run the explicit import while quiesced:

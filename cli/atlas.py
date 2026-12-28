@@ -27,6 +27,8 @@ _SRC_DIR = _REPO_ROOT / "src"
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
+from mammoth_os.supabase_client import get_supabase_public_key, get_supabase_service_key, supabase_rest_headers
+
 # Ensure UTF-8 output on Windows terminals
 if hasattr(sys.stdout, "reconfigure"):
     try:
@@ -70,14 +72,11 @@ def _is_uuid(value: str) -> bool:
 def _resolve_user_id_from_supabase() -> str | None:
     """Resolve ATLAS user UUID from public.profiles using Supabase REST API.
 
-    Uses SUPABASE_URL + SUPABASE_ANON_KEY (or service role key fallback).
+    Uses SUPABASE_URL + a public key (or service key fallback).
     Optional ATLAS_USER_EMAIL narrows lookup to a specific profile email.
     """
     supabase_url = os.environ.get("SUPABASE_URL", "").strip()
-    supabase_key = (
-        os.environ.get("SUPABASE_ANON_KEY", "").strip()
-        or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
-    )
+    supabase_key = get_supabase_public_key() or get_supabase_service_key()
     if not supabase_url or not supabase_key:
         return None
 
@@ -93,8 +92,7 @@ def _resolve_user_id_from_supabase() -> str | None:
     req = urllib.request.Request(
         url,
         headers={
-            "apikey": supabase_key,
-            "Authorization": f"Bearer {supabase_key}",
+            **supabase_rest_headers(supabase_key),
             "Accept": "application/json",
         },
         method="GET",
@@ -252,8 +250,8 @@ def _fetch_latest_ai_session() -> dict | None:
     """Return the most recent mammoth.ai_sessions row, or None on failure."""
     supabase_url = os.environ.get("SUPABASE_URL", "").strip()
     supabase_key = (
-        os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
-        or os.environ.get("SUPABASE_ANON_KEY", "").strip()
+        get_supabase_service_key()
+        or get_supabase_public_key()
         or os.environ.get("SUPABASE_KEY", "").strip()
     )
     if not supabase_url or not supabase_key:
@@ -268,8 +266,7 @@ def _fetch_latest_ai_session() -> dict | None:
     req = urllib.request.Request(
         url,
         headers={
-            "apikey": supabase_key,
-            "Authorization": f"Bearer {supabase_key}",
+            **supabase_rest_headers(supabase_key),
             "Accept": "application/json",
             "Accept-Profile": "mammoth",
         },
@@ -315,7 +312,7 @@ def cmd_atlas_status(args) -> None:
         _divider()
         row = _fetch_latest_ai_session()
         if row is None:
-            print("⚠️  SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not set — cannot query DB.")
+            print("⚠️  SUPABASE_URL / Supabase API key not set — cannot query DB.")
         elif "error" in row:
             print(f"❌ DB query failed: {row['error']}")
         elif not row:

@@ -53,8 +53,11 @@ fi
 npm install --prefer-offline --no-audit
 node --input-type=module -e '
   import { loadEnv } from "vite";
+  import { resolveSupabasePublicKey } from "./src/lib/supabaseConfig.js";
   const env = { ...loadEnv("production", process.cwd(), "VITE_"), ...process.env };
-  if (!env.VITE_SUPABASE_URL || !env.VITE_SUPABASE_ANON_KEY) throw new Error("Missing production Supabase configuration; refusing to publish.");
+  if (env.VITE_SUPABASE_SECRET_KEY || env.VITE_SUPABASE_SERVICE_ROLE_KEY) throw new Error("Supabase secret keys must not be configured in the frontend.");
+  const key = resolveSupabasePublicKey(env.VITE_SUPABASE_PUBLISHABLE_KEY, env.VITE_SUPABASE_ANON_KEY);
+  if (!env.VITE_SUPABASE_URL || !key) throw new Error("Missing production Supabase configuration; refusing to publish.");
   if (!["https:", "http:"].includes(new URL(env.VITE_SUPABASE_URL).protocol)) throw new Error("Invalid production Supabase URL; refusing to publish.");
 '
 npm run build

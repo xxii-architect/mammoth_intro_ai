@@ -27,7 +27,7 @@ def inspect(app_path):
 import json,os,sys,importlib.util
 from dotenv import dotenv_values
 config={**dotenv_values(sys.argv[1]),**os.environ}
-keys=['MAMMOTH_POSTGRES_DSN','SUPABASE_DB_URL','DATABASE_URL','SUPABASE_SERVICE_ROLE_KEY','SUPABASE_KEY','SUPABASE_URL']
+keys=['MAMMOTH_POSTGRES_DSN','SUPABASE_DB_URL','DATABASE_URL','SUPABASE_SECRET_KEY','SUPABASE_SERVICE_ROLE_KEY','SUPABASE_KEY','SUPABASE_URL']
 print(json.dumps({
  'credential_presence':{key:bool(config.get(key)) for key in keys},
  'psycopg_installed':importlib.util.find_spec('psycopg') is not None,
