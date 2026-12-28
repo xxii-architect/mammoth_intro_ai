@@ -213,10 +213,11 @@ class JsonStateStore:
 
 def service_rpc(name, params):
     """Service-only RPCs; never silently fall back to a local store."""
-    from .supabase_client import get_supabase
+    from .supabase_client import get_supabase, get_supabase_service_key
 
-    if not os.environ.get("SUPABASE_SERVICE_ROLE_KEY"):
-        raise StateUnavailable("Shared storage requires SUPABASE_SERVICE_ROLE_KEY and the reviewed migration.")
+    service_key = get_supabase_service_key()
+    if not service_key or service_key.strip().startswith("sb_publishable_"):
+        raise StateUnavailable("Shared storage requires a Supabase secret or service-role key and the reviewed migration.")
     client = get_supabase()
     if client is None:
         raise StateUnavailable("Shared storage client is unavailable.")

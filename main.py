@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from supabase import create_client, Client  # type: ignore
 from supabase.client import ClientOptions
+from mammoth_os.supabase_client import get_supabase_public_key
 
 # ──────────────────────────────────────────────────────────────
 # Environment
@@ -32,12 +33,12 @@ session.mount("https://", adapter)
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
-SUPABASE_KEY = os.getenv("SUPABASE_ANON_KEY", "")
+SUPABASE_KEY = get_supabase_public_key() or ""
 
 if not SUPABASE_URL or not SUPABASE_KEY:
     console.print(
         "[bold red]⚠️ Supabase env vars missing. "
-        "Set SUPABASE_URL and SUPABASE_ANON_KEY before running.[/bold red]"
+        "Set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY before running.[/bold red]"
     )
 
 openai_client = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None

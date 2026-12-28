@@ -75,7 +75,8 @@ def test_get_llm_client_uses_repo_env_for_openai(monkeypatch):
     assert getattr(client.primary, "model", "") == "gpt-4o-mini"
 
 
-def test_legacy_cli_openai_calls_respect_configured_candidate(monkeypatch):
+@pytest.mark.parametrize("supabase_key_name", ["SUPABASE_ANON_KEY", "SUPABASE_PUBLISHABLE_KEY"])
+def test_legacy_cli_openai_calls_respect_configured_candidate(monkeypatch, supabase_key_name):
     import dotenv
     import openai
     import supabase
@@ -103,10 +104,13 @@ def test_legacy_cli_openai_calls_respect_configured_candidate(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "fixture")
     monkeypatch.setenv("OPENAI_MODEL", "gpt-6-luna")
     monkeypatch.setenv("SUPABASE_URL", "https://fixture.invalid")
-    monkeypatch.setenv("SUPABASE_ANON_KEY", "fixture")
+    monkeypatch.delenv("SUPABASE_ANON_KEY", raising=False)
+    monkeypatch.delenv("SUPABASE_PUBLISHABLE_KEY", raising=False)
+    monkeypatch.setenv(supabase_key_name, "fixture")
     spec = importlib.util.spec_from_file_location("mammoth_legacy_cli_fixture", Path(__file__).parents[1] / "main.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    assert module.SUPABASE_KEY == "fixture"
     monkeypatch.setattr(module, "load_agents", lambda: {})
     assert module.health_check()["openai"] == "OK"
     module.warmup_engine("fixture system")

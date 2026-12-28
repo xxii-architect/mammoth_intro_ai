@@ -19,6 +19,7 @@ from .curriculum_validation_v2 import validate_curriculum
 from mammoth_os.tutor_delivery import curriculum_readiness
 from mammoth_os.research_quality import strip_reasoning, trim_to_last_sentence, dedupe_items
 from mammoth_os.curriculum_sequence import remove_forward_promises
+from mammoth_os.supabase_client import get_supabase_rest_key, supabase_rest_headers
 
 
 class LessonAuthoringError(ValueError):
@@ -545,17 +546,12 @@ class CurriculumAgent(BaseAgent):
         Returns None when Supabase is unavailable or no relevant records are found.
         """
         supabase_url = os.environ.get("SUPABASE_URL", "").strip()
-        supabase_key = (
-            os.environ.get("SUPABASE_ANON_KEY", "").strip()
-            or os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
-            or os.environ.get("SUPABASE_KEY", "").strip()
-        )
+        supabase_key = (get_supabase_rest_key() or "").strip()
         if not supabase_url or not supabase_key:
             return None
 
         headers = {
-            "apikey": supabase_key,
-            "Authorization": f"Bearer {supabase_key}",
+            **supabase_rest_headers(supabase_key),
             "Accept": "application/json",
             "Accept-Profile": "mammoth",
         }

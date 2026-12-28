@@ -10,7 +10,7 @@ function serviceRecommendation(service) {
   if (label.includes('React Dev Server')) return 'For production this can stay down if nginx is serving a built dist folder; use it for local Vite development only.'
   if (label.includes('.env Config')) return 'Create or update the repo .env on the server so runtime keys are present.'
   if (label.includes('OpenAI Key')) return 'Add OPENAI_API_KEY to the server .env if you want cloud model support.'
-  if (label.includes('Supabase URL')) return 'Add SUPABASE_URL and SUPABASE_ANON_KEY to the server .env for full auth and ATLAS flows.'
+  if (label.includes('Supabase URL')) return 'Add SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY to the server .env for auth and ATLAS flows.'
   if (label.includes('Ollama Runtime')) return 'Start Ollama locally or rely on cloud providers instead.'
   return 'Review runtime logs and the server environment for this service.'
 }

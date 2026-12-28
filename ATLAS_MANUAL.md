@@ -715,12 +715,12 @@ pip install mammoth-os[server]
 Required keys in `.env`:
 ```
 SUPABASE_URL              = https://mkstgbegjkonmwmjqkpz.supabase.co
-SUPABASE_SERVICE_ROLE_KEY = <your service_role JWT>
+SUPABASE_SECRET_KEY       = <your backend-only secret key>
 OPENAI_API_KEY            = <your OpenAI key>          # optional if using Ollama
 ```
 
-> **PowerShell JWT tip:** always wrap the value in double-quotes in the `.env` file:
-> `SUPABASE_SERVICE_ROLE_KEY="eyJhbG..."`
+> The legacy `SUPABASE_SERVICE_ROLE_KEY` remains supported during migration.
+> Never put a secret key in frontend settings, source control, or chat.
 
 ---
 
